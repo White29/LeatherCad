@@ -1,0 +1,12 @@
+# Local settings and project documents
+settings.json
+recent_projects.json
+*.lcad
+*.leathercad
+# Generated application bundle and Python cache
+LeatherCad-portable/
+__pycache__/
+*.py[cod]
+.build_tools/
+build/
+dist/
