@@ -1,4 +1,8 @@
 import json
+import copy
+import time
+import uuid
+from collections import deque
 import math
 import os
 import tkinter as tk
@@ -12,6 +16,24 @@ THEMES = {
     'light': {'bg':'#f6f6f4', 'surface':'#ffffff', 'text':'#222321', 'muted':'#777a75', 'border':'#dedfda', 'accent':'#292b28', 'accent_text':'#ffffff'},
     'dark': {'bg':'#1c1d1b', 'surface':'#292b28', 'text':'#eeeeea', 'muted':'#a2a59e', 'border':'#41443e', 'accent':'#eeeeea', 'accent_text':'#20211f'},
 }
+
+# Fixed-size reference templates: dimensions and corner radius in millimetres.
+TEMPLATES = {
+    'card': {'label': 'Банковская карта', 'size_mm': (85.6, 53.98), 'radius_mm': 3.0, 'color': '#c5c9ce'},
+    'passport': {'label': 'Паспорт', 'size_mm': (125, 88), 'radius_mm': 0.0, 'color': '#684539'},
+    'banknote': {'label': 'Купюра', 'size_mm': (157, 69), 'radius_mm': 0.0, 'color': '#c68a54'},
+}
+
+
+def make_template(kind, cx, cy):
+    spec = TEMPLATES[kind]
+    w, h = (n/10 for n in spec['size_mm'])
+    r = spec['radius_mm']/10
+    return {'type': 'rectangle', 'template': kind,
+            'coords': [cx-w/2, cy-h/2, cx+w/2, cy+h/2],
+            'radii_cm': [r]*4, 'color': spec['color'],
+            'thickness': 1.0, 'direction': 'center', 'angle': 0.0}
+
 
 # Corner order in the rectangle's own unrotated coordinate system: TL, TR, BR, BL.
 # Radii are always model-space centimetres, never screen pixels.
@@ -42,6 +64,65 @@ def rounded_rectangle_path(left, top, right, bottom, radii):
     return points
 
 
+def offset_shape(obj, offset_mm, thickness, outward):
+    """Create an independent contour from the nominal model-space boundary."""
+    if obj['type'] not in ('rectangle', 'circle'):
+        raise ValueError('Выберите замкнутую фигуру: прямоугольник или круг')
+    if not math.isfinite(offset_mm) or not 0 < offset_mm <= 1000000:
+        raise ValueError('Введите положительный отступ в мм')
+    if not math.isfinite(thickness) or not 0 < thickness <= 100000:
+        raise ValueError('Введите положительную толщину линии')
+    x1, y1, x2, y2 = obj['coords']
+    left, right = sorted((x1, x2))
+    top, bottom = sorted((y1, y2))
+    distance = offset_mm / 10.0 * (1 if outward else -1)
+    width, height = right-left+2*distance, bottom-top+2*distance
+    if not (width > 1e-9 and height > 1e-9):
+        raise ValueError('Отступ слишком большой для этой фигуры')
+    coords = [left-distance, top-distance, right+distance, bottom+distance]
+    if any(abs(v) > 1000000 for v in coords):
+        raise ValueError('Контур выходит за допустимые координаты')
+    contour = {'type': obj['type'], 'coords': coords,
+               'angle': obj.get('angle', 0), 'color': obj.get('color', '#808080'),
+               'thickness': thickness, 'direction': 'center'}
+    if obj['type'] == 'rectangle':
+        radii = fit_corner_radii(obj.get('radii_cm', [0]*4), right-left, bottom-top)
+        # Keep originally sharp corners sharp; offset each existing circular arc.
+        radii = [max(0.0, r+distance) if r > 0 else 0.0 for r in radii]
+        fitted = fit_corner_radii(radii, width, height)
+        if any(abs(a-b)>1e-7 for a,b in zip(radii, fitted)):
+            raise ValueError('Отступ слишком большой: дуги соседних углов пересекаются')
+        contour['radii_cm'] = fitted
+    return contour
+
+
+def segment_distance(x, y, a, b):
+    ax, ay = a; bx, by = b
+    dx, dy = bx-ax, by-ay
+    length_sq = dx*dx+dy*dy
+    t = max(0, min(1, ((x-ax)*dx+(y-ay)*dy)/length_sq)) if length_sq else 0
+    return math.hypot(x-ax-t*dx, y-ay-t*dy)
+
+
+def contour_length_cm(obj):
+    """Length of the nominal shape boundary, in model-space centimetres."""
+    x1, y1, x2, y2 = obj['coords']
+    width, height = abs(x2-x1), abs(y2-y1)
+    if obj['type'] == 'line':
+        return math.hypot(width, height)
+    if obj['type'] == 'circle':
+        a, b = width/2, height/2
+        if a+b == 0:
+            return 0.0
+        # Exact for circles; Ramanujan's approximation for legacy elliptical data.
+        if a == 0 or b == 0:
+            return 4*max(a,b)
+        h = ((a-b)/(a+b))**2
+        return math.pi*(a+b)*(1+3*h/(10+math.sqrt(4-3*h)))
+    radii = fit_corner_radii(obj.get('radii_cm', [0]*4), width, height)
+    return 2*(width+height)-(2-math.pi/2)*sum(radii)
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -55,11 +136,11 @@ class App:
         root.minsize(600, 400)
         try: root.iconbitmap(os.path.join(APP_DIR, 'LeatherCad.ico'))
         except tk.TclError: pass
-        self.theme = 'light'
+        self.theme = 'dark'
         try:
-            with open(PREFS, encoding='utf-8') as f: self.theme = json.load(f).get('theme', 'light')
+            with open(PREFS, encoding='utf-8') as f: self.theme = json.load(f).get('theme', 'dark')
         except (OSError, ValueError, AttributeError): pass
-        if self.theme not in THEMES: self.theme = 'light'
+        if self.theme not in THEMES: self.theme = 'dark'
         self.recent_projects = []
         try:
             with open(RECENTS, encoding='utf-8') as f: recent = json.load(f)
@@ -68,17 +149,95 @@ class App:
         self.dimensions = None
         self.path = None
         self.objects = []
+        self.undo_history = deque(maxlen=300)
+        self.invalid_contours = set()
+        self.link_target = None
+        self.link_notice = None
+        self.drag_snapshot = None
+        self.undo_group = None
+        self.undo_group_time = 0.0
         self.tool = 'cursor'
+        self.template_kind = 'card'
         self.fillet_radius = tk.StringVar(master=root, value='0.5')
         self.fillet_notice = None
+        self.contour_offset = tk.StringVar(master=root, value='3')
+        self.contour_thickness = tk.StringVar(master=root, value='2')
+        self.contour_side = tk.StringVar(master=root, value='Внутрь')
+        self.contour_notice = None
         self.selected = None
+        self.stats_length = tk.StringVar(master=root, value='—')
+        self.prop_generation = 0
         self.pan = [0, 0]
         self.zoom = None
         self.drag = None
         self.style = {'color': '#808080', 'thickness': 2.0, 'direction': 'inside'}
         self.root.bind('<Delete>', self.delete_selected)
+        self.root.bind('<Control-z>', self.undo)
+        self.root.bind('<Control-Z>', self.undo)
         self.render()
         self.update_titlebar()
+
+    def snapshot(self):
+        return {'dimensions': self.dimensions, 'objects': copy.deepcopy(self.objects),
+                'selected': self.selected, 'style': self.style.copy()}
+
+    def document_changed(self, before):
+        return before is not None and (before['dimensions'] != self.dimensions or
+                                       before['objects'] != self.objects)
+
+    def finish_undo_group(self, event=None):
+        self.undo_group = None
+        self.undo_group_time = 0.0
+
+    def record_undo(self, before, group=None):
+        if not self.document_changed(before):
+            if group is None: self.finish_undo_group()
+            return
+        now = time.monotonic()
+        # A burst of keystrokes in a single live property is one edit.
+        if group is None or self.undo_group != group or now-self.undo_group_time > 0.8:
+            self.undo_history.append(before)
+        self.undo_group = group
+        self.undo_group_time = now
+
+    def finish_drag_history(self):
+        before = self.drag_snapshot
+        self.drag_snapshot = None
+        self.record_undo(before)
+
+    def reset_history(self):
+        self.undo_history.clear()
+        self.drag_snapshot = None
+        self.drag = None
+        self.finish_undo_group()
+
+    def undo(self, event=None):
+        before = self.drag_snapshot
+        self.drag_snapshot = None
+        self.drag = None
+        self.finish_undo_group()
+        # Cancel a currently active gesture before undoing a committed action.
+        if not self.document_changed(before):
+            before = self.undo_history.pop() if self.undo_history else None
+        if before is None:
+            return 'break'
+        self.dimensions = before['dimensions']
+        self.objects = before['objects']
+        self.selected = before['selected']
+        if self.selected is not None and not 0 <= self.selected < len(self.objects):
+            self.selected = None
+        self.style = before['style']
+        if self.tool == 'link_contour':
+            self.tool = 'cursor'
+            self.link_target = None
+            self.link_notice = None
+        self.fillet_notice = None
+        self.contour_notice = None
+        self.render()
+        if self.dimensions:
+            self.draw_canvas()
+            self.area.focus_set()
+        return 'break'
 
     def toggle_fullscreen(self, event=None):
         self.fullscreen = not self.fullscreen
@@ -228,16 +387,32 @@ class App:
                 projects.bind('<Return>', open_recent)
         else:
             width, height = self.dimensions
+            stats = tk.Frame(bar, bg=c['surface'], highlightbackground=c['border'],
+                             highlightthickness=1, padx=10, pady=4)
+            stats.pack(side='right', padx=(4, 0))
+            tk.Label(stats, text='Длина контура', bg=c['surface'], fg=c['muted'],
+                     font=('Segoe UI', 8)).pack(anchor='e')
+            tk.Label(stats, textvariable=self.stats_length, bg=c['surface'], fg=c['text'],
+                     font=('Segoe UI', 10, 'bold'), width=19, anchor='e').pack()
+            self.stats_warning = tk.Label(stats, bg=c['surface'], fg='#c24141', font=('Segoe UI', 8))
             tk.Label(bar, text=f'{width:g} × {height:g} см', bg=c['bg'], fg=c['muted'], font=('Segoe UI', 9)).pack(side='right', padx=12)
+            self.update_stats()
             workspace = tk.Frame(self.root, bg=c['bg'])
             workspace.pack(fill='both', expand=True, padx=(18, 24), pady=(8, 24))
             toolbar = tk.Frame(workspace, bg=c['bg'])
             toolbar.pack(side='left', fill='y', padx=(0, 8))
-            for name, label in [('cursor', '↖'), ('rectangle', '□'), ('circle', '○'), ('line', '╱'), ('fillet', '╭')]:
+            for name, label in [('cursor', '↖'), ('rectangle', '□'), ('circle', '○'), ('line', '╱'), ('fillet', '╭'), ('contour', '▣')]:
                 button = self.button(toolbar, label, lambda n=name: self.select_tool(n), width=3)
                 if self.tool == name:
                     button.configure(bg=c['border'])
                 button.pack(fill='x', pady=2)
+            template_btn = self.button(toolbar, '▧', lambda: self.open_template_menu(template_btn), width=3)
+            if self.tool == 'template': template_btn.configure(bg=c['border'])
+            template_btn.pack(fill='x', pady=2)
+            def on_template_press(event):
+                self.open_template_menu(template_btn)
+                return 'break'
+            template_btn.bind('<ButtonPress-1>', on_template_press)
             tk.Frame(workspace, bg=c['border'], width=1).pack(side='left', fill='y', padx=(0, 12))
             content = tk.Frame(workspace, bg=c['bg'])
             content.pack(side='left', fill='both', expand=True)
@@ -258,11 +433,34 @@ class App:
             self.area.bind('<Button-5>', self.mouse_wheel)
         self.root.title('LeatherCad' + ((' — ' + os.path.basename(self.path)) if self.path else ''))
 
+    def open_template_menu(self, button):
+        self.menu(button, [(spec['label'], lambda key=key: self.select_template(key))
+                           for key, spec in TEMPLATES.items()])
+
+    def select_template(self, kind):
+        self.template_kind = kind
+        self.select_tool('template')
+
+    def place_template(self, x, y):
+        if not (0 <= x <= self.dimensions[0] and 0 <= y <= self.dimensions[1]):
+            return
+        before = self.snapshot()
+        self.objects.append(make_template(self.template_kind, x, y))
+        self.selected = len(self.objects)-1
+        self.tool = 'cursor'
+        self.drag = None
+        self.record_undo(before)
+        self.render()
+
     def select_tool(self, tool):
+        self.finish_drag_history()
         self.tool = tool
         self.selected = None
         self.drag = None
         self.fillet_notice = None
+        self.contour_notice = None
+        self.link_target = None
+        self.link_notice = None
         self.render()
 
     def canvas_geometry(self):
@@ -285,7 +483,51 @@ class App:
         self.pan_drag = None
 
     def show_properties(self):
+        self.finish_undo_group()
+        self.prop_generation += 1
         for child in self.properties.winfo_children(): child.destroy()
+        if self.tool == 'link_contour':
+            c = THEMES[self.theme]
+            tk.Label(self.properties, text=self.link_notice or
+                'Нажмите на границу базовой фигуры, чтобы связать существующий контур.',
+                bg=c['bg'], fg=c['text'], font=('Segoe UI', 10)).pack(anchor='w', padx=6, pady=(0,8))
+            return
+        if self.tool == 'template':
+            c = THEMES[self.theme]
+            spec = TEMPLATES[self.template_kind]
+            width, height = spec['size_mm']
+            row = tk.Frame(self.properties, bg=c['bg'])
+            row.pack(fill='x', pady=(0, 7))
+            tk.Label(row, text=f"Шаблон: {spec['label']} — {width:g} × {height:g} мм",
+                     bg=c['bg'], fg=c['text'], font=('Segoe UI', 10, 'bold')).pack(side='left', padx=(6, 12))
+            tk.Label(row, text='Нажмите на холсте, чтобы разместить шаблон',
+                     bg=c['bg'], fg=c['muted'], font=('Segoe UI', 9)).pack(side='left')
+            return
+        if self.tool == 'contour':
+            c = THEMES[self.theme]
+            row = tk.Frame(self.properties, bg=c['bg'])
+            row.pack(fill='x', pady=(0, 7))
+            def label(text):
+                tk.Label(row, text=text, bg=c['bg'], fg=c['text'],
+                         font=('Segoe UI', 9)).pack(side='left', padx=(6, 3))
+            tk.Label(row, text='Контур', bg=c['bg'], fg=c['text'],
+                     font=('Segoe UI', 10, 'bold')).pack(side='left', padx=(6, 12))
+            label('Отступ, мм')
+            tk.Entry(row, textvariable=self.contour_offset, width=7,
+                     font=('Segoe UI', 10)).pack(side='left')
+            label('Толщина, px')
+            tk.Entry(row, textvariable=self.contour_thickness, width=5,
+                     font=('Segoe UI', 10)).pack(side='left')
+            label('Тип')
+            side = tk.OptionMenu(row, self.contour_side, 'Внутрь', 'Наружу')
+            side.configure(width=8, font=('Segoe UI', 9), relief='flat',
+                           bg=c['bg'], fg=c['text'], highlightthickness=0)
+            side.pack(side='left', padx=4)
+            self.contour_status = tk.Label(self.properties, text=self.contour_notice or
+                'Выберите фигуру. Линия проходит по центру нового контура.',
+                bg=c['bg'], fg=c['muted'], font=('Segoe UI', 9), anchor='w')
+            self.contour_status.pack(fill='x', padx=6, pady=(0, 6))
+            return
         if self.tool == 'fillet':
             c = THEMES[self.theme]
             row = tk.Frame(self.properties, bg=c['bg'])
@@ -306,50 +548,267 @@ class App:
             self.fillet_status.pack(side='left', fill='x', expand=True)
             return
         obj = self.objects[self.selected] if self.selected is not None else None
+        if obj is not None and obj.get('source_id') and self.tool == 'cursor':
+            self.show_linked_properties(obj)
+            return
         kind = obj['type'] if obj else (self.tool if self.tool != 'cursor' else None)
         if not kind: return
         c = THEMES[self.theme]
+        generation = self.prop_generation
+        base_radii = list(obj.get('radii_cm', [])) if obj else []
+        self._switching_measure = False
         row = tk.Frame(self.properties, bg=c['bg'])
         row.pack(fill='x', pady=(0, 7))
         def label(text):
             tk.Label(row, text=text, bg=c['bg'], fg=c['text'], font=('Segoe UI', 9)).pack(side='left', padx=(6, 3))
-        def entry(default, width=6):
+        def entry(default, key, width=6):
             v = tk.StringVar(value=default)
-            tk.Entry(row, textvariable=v, width=width, font=('Segoe UI', 9)).pack(side='left')
+            field = tk.Entry(row, textvariable=v, width=width, font=('Segoe UI', 9))
+            field.pack(side='left')
+            field.bind('<FocusOut>', self.finish_undo_group, add='+')
+            original_fg = field.cget('fg')
+            v.trace_add('write', lambda *_: self.live_property_changed(
+                key, v, field, original_fg, obj, generation, base_radii))
             return v
         coords = obj['coords'] if obj else None
         self.prop_width = self.prop_height = self.prop_diameter = None
-        if kind == 'rectangle':
+        if obj is not None and obj.get('template') in TEMPLATES:
+            spec = TEMPLATES[obj['template']]
+            width, height = spec['size_mm']
+            label(f"{spec['label']} — {width:g} × {height:g} мм (фиксировано)")
+        elif kind == 'rectangle':
             label('Ширина, см')
-            self.prop_width = entry(f'{abs(coords[2]-coords[0]):g}' if coords else '')
+            self.prop_width = entry(f'{abs(coords[2]-coords[0]):.12g}' if coords else '', 'width')
             label('Высота, см')
-            self.prop_height = entry(f'{abs(coords[3]-coords[1]):g}' if coords else '')
+            self.prop_height = entry(f'{abs(coords[3]-coords[1]):.12g}' if coords else '', 'height')
         elif kind == 'circle':
             self.circle_measure = tk.StringVar(value='Диаметр')
+            self._circle_measure_previous = 'Диаметр'
             tk.OptionMenu(row, self.circle_measure, 'Диаметр', 'Радиус').pack(side='left')
             label('см')
-            self.prop_diameter = entry(f'{abs(coords[2]-coords[0]):g}' if coords else '')
+            self.prop_diameter = entry(f'{abs(coords[2]-coords[0]):.12g}' if coords else '', 'diameter')
+            self.circle_measure.trace_add('write', lambda *_: self.change_circle_measure(obj, generation))
         label('Контур, px')
-        self.prop_thickness = entry(f"{(obj or self.style).get('thickness', 2):g}", 4)
-        self.prop_direction = tk.StringVar(value='Внутрь' if (obj or self.style).get('direction', 'inside') == 'inside' else 'Наружу')
+        self.prop_thickness = entry(f"{(obj or self.style).get('thickness', 2):.12g}", 'thickness', 4)
+        direction_names = {'inside': 'Внутрь', 'outside': 'Наружу', 'center': 'По центру'}
+        self.prop_direction = tk.StringVar(value=direction_names.get(
+            (obj or self.style).get('direction', 'inside'), 'Внутрь'))
         if kind != 'line':
-            direction = tk.OptionMenu(row, self.prop_direction, 'Внутрь', 'Наружу')
-            direction.configure(width=7, font=('Segoe UI', 9), relief='flat', bg=c['bg'], fg=c['text'], highlightthickness=0)
+            direction = tk.OptionMenu(row, self.prop_direction, 'Внутрь', 'Наружу', 'По центру')
+            direction.configure(width=9, font=('Segoe UI', 9), relief='flat', bg=c['bg'], fg=c['text'], highlightthickness=0)
             direction.pack(side='left', padx=4)
+            self.prop_direction.trace_add('write', lambda *_: self.live_direction_changed(obj, generation))
         row = tk.Frame(self.properties, bg=c['bg'])
         row.pack(fill='x', pady=(0, 7))
         label('Поворот, °')
-        self.prop_angle = entry(f"{(obj or self.style).get('angle', 0):g}", 7)
+        self.prop_angle = entry(f"{(obj or self.style).get('angle', 0):.12g}", 'angle', 7)
         self.prop_color = (obj or self.style).get('color', '#808080')
-        self.color_button = tk.Button(row, text='Цвет RGB', command=self.choose_color, bg=self.prop_color, fg='white' if sum(bytes.fromhex(self.prop_color[1:])) < 380 else 'black', relief='flat', padx=6)
+        self.color_button = tk.Button(row, text='Цвет RGB', command=self.choose_color,
+            bg=self.prop_color, fg='white' if sum(bytes.fromhex(self.prop_color[1:])) < 380 else 'black', relief='flat', padx=6)
         self.color_button.pack(side='left', padx=4)
-        self.button(row, 'Применить', self.apply_properties).pack(side='left', padx=3)
+        if self.tool == 'cursor' and obj is not None and obj['type'] in ('rectangle','circle') and obj.get('direction') == 'center' and not obj.get('template'):
+            self.button(row, 'Связать контур', self.start_existing_link).pack(side='left', padx=4)
+
+    def show_linked_properties(self, obj):
+        c = THEMES[self.theme]
+        generation = self.prop_generation
+        row = tk.Frame(self.properties, bg=c['bg'])
+        row.pack(fill='x', pady=(0,7))
+        self.prop_width = self.prop_height = self.prop_diameter = None
+        tk.Label(row, text='Связанный контур', bg=c['bg'], fg=c['text'],
+                 font=('Segoe UI',10,'bold')).pack(side='left', padx=(6,12))
+        def field(label, key, value, width):
+            tk.Label(row, text=label, bg=c['bg'], fg=c['text'], font=('Segoe UI',9)).pack(side='left', padx=(6,3))
+            var = tk.StringVar(value=f'{value:.12g}')
+            widget = tk.Entry(row, textvariable=var, width=width, font=('Segoe UI',9))
+            widget.pack(side='left')
+            normal = widget.cget('fg')
+            widget.bind('<FocusOut>', self.finish_undo_group, add='+')
+            def changed(*_):
+                if not self.property_target_is_current(obj,generation): return
+                try:
+                    value = float(var.get().strip().replace(',','.'))
+                    maximum = 1000000 if key == 'offset_mm' else 100000
+                    if not math.isfinite(value) or not 0 < value <= maximum: raise ValueError()
+                except ValueError:
+                    widget.configure(fg='#c24141')
+                    return
+                widget.configure(fg=normal)
+                before = self.snapshot()
+                obj[key] = value
+                self.record_undo(before, group=(generation,key))
+                self.draw_canvas()
+            var.trace_add('write',changed)
+            return var
+        self.link_offset = field('Отступ, мм','offset_mm',obj['offset_mm'],7)
+        self.prop_thickness = field('Толщина, px','thickness',obj.get('thickness',2),5)
+        self.link_side = tk.StringVar(value='Наружу' if obj['offset_outward'] else 'Внутрь')
+        tk.OptionMenu(row,self.link_side,'Внутрь','Наружу').pack(side='left',padx=4)
+        def side_changed(*_):
+            if not self.property_target_is_current(obj,generation): return
+            before = self.snapshot()
+            obj['offset_outward'] = self.link_side.get() == 'Наружу'
+            self.record_undo(before)
+            self.draw_canvas()
+        self.link_side.trace_add('write',side_changed)
+        self.prop_color = obj.get('color','#808080')
+        self.color_button = tk.Button(row, text='Цвет RGB', command=self.choose_color,
+            bg=self.prop_color, fg='white' if sum(bytes.fromhex(self.prop_color[1:])) < 380 else 'black', relief='flat', padx=6)
+        self.color_button.pack(side='left',padx=4)
+        tk.Label(self.properties,text='Размеры и поворот автоматически следуют за базовой фигурой.',
+                 bg=c['bg'],fg=c['muted'],font=('Segoe UI',9)).pack(anchor='w',padx=6,pady=(0,5))
+
+    def start_existing_link(self):
+        if self.selected is None: return
+        self.link_target = self.selected
+        self.link_notice = None
+        self.tool = 'link_contour'
+        self.drag = None
+        self.render()
+
+    def link_existing_contour(self,event):
+        target_index = self.link_target
+        if target_index is None or not 0 <= target_index < len(self.objects):
+            self.select_tool('cursor')
+            return
+        source_index = self.contour_source(event.x,event.y,exclude=target_index)
+        if source_index is None:
+            self.link_notice = 'Выберите границу базовой фигуры.'
+        else:
+            target, source = self.objects[target_index], self.objects[source_index]
+            try:
+                if target['type'] != source['type']: raise ValueError()
+                tx1,ty1,tx2,ty2 = target['coords']; sx1,sy1,sx2,sy2 = source['coords']
+                if not (math.isclose((tx1+tx2)/2,(sx1+sx2)/2,abs_tol=1e-6) and
+                        math.isclose((ty1+ty2)/2,(sy1+sy2)/2,abs_tol=1e-6)):
+                    raise ValueError()
+                distance = (abs(tx2-tx1)-abs(sx2-sx1))/2
+                dy = (abs(ty2-ty1)-abs(sy2-sy1))/2
+                if abs(distance)<1e-9 or not math.isclose(distance,dy,abs_tol=1e-6):
+                    raise ValueError()
+                geometry = offset_shape(source,abs(distance)*10,target.get('thickness',2),distance>0)
+                if target['type']=='rectangle':
+                    if abs((target.get('angle',0)-source.get('angle',0)+180)%360-180)>1e-6: raise ValueError()
+                    if any(not math.isclose(a,b,abs_tol=1e-6) for a,b in zip(
+                           target.get('radii_cm',[0]*4),geometry.get('radii_cm',[0]*4))): raise ValueError()
+                # A source cannot be a descendant of the target.
+                lineage = source
+                lookup = {o.get('shape_id'):o for o in self.objects if o.get('shape_id')}
+                while lineage.get('source_id'):
+                    if lineage['source_id']==target.get('shape_id'): raise ValueError()
+                    lineage = lookup.get(lineage['source_id'],{})
+            except ValueError:
+                self.link_notice = 'Фигуры не образуют одинаковый отступ. Выберите другую фигуру или создайте новый контур.'
+            else:
+                before = self.snapshot()
+                if not source.get('shape_id'): source['shape_id'] = uuid.uuid4().hex
+                if not target.get('shape_id'): target['shape_id'] = uuid.uuid4().hex
+                target.update({'source_id':source['shape_id'],'offset_mm':abs(distance)*10,
+                               'offset_outward':distance>0,'direction':'center'})
+                self.record_undo(before)
+                self.tool='cursor';self.selected=target_index;self.link_target=None
+                self.render()
+                return
+        self.show_properties()
+
+    def property_target_is_current(self, obj, generation):
+        if generation != self.prop_generation: return False
+        selected = self.objects[self.selected] if self.selected is not None else None
+        return selected is obj
+
+    def live_direction_changed(self, obj, generation):
+        if not self.property_target_is_current(obj, generation): return
+        direction = {'Внутрь': 'inside', 'Наружу': 'outside',
+                     'По центру': 'center'}.get(self.prop_direction.get())
+        if direction:
+            before = self.snapshot() if obj is not None else None
+            self.style['direction'] = direction
+            if obj is not None:
+                obj['direction'] = direction
+                self.record_undo(before)
+                self.draw_canvas()
+
+    def change_circle_measure(self, obj, generation):
+        if not self.property_target_is_current(obj, generation): return
+        measure = self.circle_measure.get()
+        previous = self._circle_measure_previous
+        self._circle_measure_previous = measure
+        if previous == measure: return
+        try:
+            if obj is not None:
+                diameter = abs(obj['coords'][2]-obj['coords'][0])
+            else:
+                value = float(self.prop_diameter.get().strip().replace(',', '.'))
+                if not math.isfinite(value) or value <= 0: return
+                diameter = value*2 if previous == 'Радиус' else value
+        except ValueError:
+            return
+        self._switching_measure = True
+        try:
+            self.prop_diameter.set(f'{diameter/2 if measure == "Радиус" else diameter:.12g}')
+        finally:
+            self._switching_measure = False
+
+    def live_property_changed(self, key, var, field, original_fg, obj, generation, base_radii):
+        if not self.property_target_is_current(obj, generation): return
+        text = var.get().strip().replace(',', '.')
+        if not text and key in ('width', 'height', 'diameter'):
+            field.configure(fg=original_fg)
+            return
+        try:
+            value = float(text)
+            if not math.isfinite(value):
+                raise ValueError()
+            if key == 'angle':
+                if abs(value) > 1000000: raise ValueError()
+                value %= 360
+            elif not 0 < value <= 100000:
+                raise ValueError()
+        except ValueError:
+            if text: field.configure(fg='#c24141')
+            else: field.configure(fg=original_fg)
+            return
+        field.configure(fg=original_fg)
+        if self._switching_measure: return
+        before = self.snapshot() if obj is not None else None
+        if key in ('thickness', 'angle'):
+            self.style[key] = value
+            if obj is not None:
+                obj[key] = value
+        elif obj is not None:
+            if obj.get('template') in TEMPLATES:
+                return
+            x1, y1, x2, y2 = obj['coords']
+            if key == 'diameter':
+                if self.circle_measure.get() == 'Радиус':
+                    value *= 2
+                x2 = x1 + math.copysign(value, x2-x1 or 1)
+                y2 = y1 + math.copysign(value, y2-y1 or 1)
+            elif key == 'width':
+                x2 = x1 + math.copysign(value, x2-x1 or 1)
+            elif key == 'height':
+                y2 = y1 + math.copysign(value, y2-y1 or 1)
+            obj['coords'] = [x1, y1, x2, y2]
+            if obj['type'] == 'rectangle' and base_radii:
+                # Restore valid radii when an intermediate typed width briefly shrinks the figure.
+                obj['radii_cm'] = fit_corner_radii(base_radii, abs(x2-x1), abs(y2-y1))
+        if obj is not None:
+            self.record_undo(before, group=(generation, key))
+            self.draw_canvas()
 
     def choose_color(self):
+        generation = self.prop_generation
+        obj = self.objects[self.selected] if self.selected is not None else None
         color = colorchooser.askcolor(color=self.prop_color, parent=self.root, title='Цвет контура RGB')[1]
-        if color:
+        if color and self.property_target_is_current(obj, generation):
+            before = self.snapshot() if obj is not None else None
             self.prop_color = color
+            self.style['color'] = color
             self.color_button.configure(bg=color, fg='white' if sum(bytes.fromhex(color[1:])) < 380 else 'black')
+            if obj is not None:
+                obj['color'] = color
+                self.record_undo(before)
+                self.draw_canvas()
 
     def property_values(self):
         def number(var, optional=False):
@@ -360,32 +819,12 @@ class App:
             return value
         angle = float(self.prop_angle.get().strip().replace(',', '.'))
         if not math.isfinite(angle) or abs(angle) > 1000000: raise ValueError()
-        result = {'color': self.prop_color, 'thickness': number(self.prop_thickness), 'direction': 'inside' if self.prop_direction.get() == 'Внутрь' else 'outside', 'angle': angle % 360}
+        result = {'color': self.prop_color, 'thickness': number(self.prop_thickness), 'direction': {'Внутрь': 'inside', 'Наружу': 'outside', 'По центру': 'center'}[self.prop_direction.get()], 'angle': angle % 360}
         for key, var in [('width', self.prop_width), ('height', self.prop_height), ('diameter', self.prop_diameter)]:
             if var is not None: result[key] = number(var, True)
         if self.prop_diameter is not None and result.get('diameter') is not None and self.circle_measure.get() == 'Радиус':
             result['diameter'] *= 2
         return result
-
-    def apply_properties(self):
-        try: values = self.property_values()
-        except ValueError:
-            messagebox.showerror('Параметры объекта', 'Проверьте числовые значения параметров.', parent=self.root)
-            return False
-        self.style = {k: values[k] for k in ('color', 'thickness', 'direction', 'angle')}
-        if self.selected is not None:
-            obj = self.objects[self.selected]
-            obj.update(self.style)
-            x1, y1, x2, y2 = obj['coords']
-            width = values.get('width') or values.get('diameter')
-            height = values.get('height') or values.get('diameter')
-            if width is not None: x2 = x1 + math.copysign(width, x2-x1 or 1)
-            if height is not None: y2 = y1 + math.copysign(height, y2-y1 or 1)
-            obj['coords'] = [x1, y1, x2, y2]
-            if obj['type'] == 'rectangle' and 'radii_cm' in obj:
-                obj['radii_cm'] = fit_corner_radii(obj['radii_cm'], abs(x2-x1), abs(y2-y1))
-            self.draw_canvas()
-        return True
 
     def mouse_wheel(self, event):
         ox, oy, scale = self.canvas_geometry()
@@ -418,12 +857,79 @@ class App:
         return [self.rotate_point(x, y, cx, cy, obj.get('angle', 0))
                 for x, y in ((left, top), (right, top), (right, bottom), (left, bottom))]
 
+    def shape_handles(self, obj, ox, oy, scale):
+        if obj.get('template') in TEMPLATES or obj.get('source_id'):
+            return []
+        if obj['type'] == 'rectangle':
+            return self.rectangle_corners(obj, ox, oy, scale)
+        if obj['type'] == 'line':
+            x1, y1, x2, y2 = obj['coords']
+            x1, y1, x2, y2 = ox+x1*scale, oy+y1*scale, ox+x2*scale, oy+y2*scale
+            cx, cy = (x1+x2)/2, (y1+y2)/2
+            angle = obj.get('angle', 0)
+            return [self.rotate_point(x1, y1, cx, cy, angle),
+                    self.rotate_point(x2, y2, cx, cy, angle)]
+        return []
+
+    def resize_handle(self, event, x, y):
+        if self.selected is None or not 0 <= self.selected < len(self.objects):
+            return False
+        obj = self.objects[self.selected]
+        ox, oy, scale = self.canvas_geometry()
+        handles = self.shape_handles(obj, ox, oy, scale)
+        if not handles:
+            return False
+        candidates = [(math.hypot(event.x-hx, event.y-hy), i) for i,(hx,hy) in enumerate(handles)]
+        distance, i = min(candidates)
+        if distance > 9:
+            return False
+        points = self.shape_handles(obj, 0, 0, 1)
+        anchor_i = (i+2)%4 if obj['type'] == 'rectangle' else 1-i
+        self.drag = {'mode': 'resize', 'start': (x,y), 'handle': i,
+                     'anchor': points[anchor_i], 'angle': obj.get('angle',0),
+                     'grab_offset': (points[i][0]-x, points[i][1]-y),
+                     'radii': list(obj.get('radii_cm', [0]*4))}
+        return True
+
+    def resize_drag(self, x, y):
+        obj = self.objects[self.selected]
+        if obj.get('template') in TEMPLATES:
+            return
+        drag = self.drag
+        ax, ay = drag['anchor']
+        gx, gy = drag['grab_offset']
+        tx, ty = x+gx, y+gy
+        angle = drag['angle']
+        if obj['type'] == 'rectangle':
+            lx, ly = self.rotate_point(tx, ty, ax, ay, -angle)
+            sx, sy = ((-1,-1),(1,-1),(1,1),(-1,1))[drag['handle']]
+            dx, dy = sx*max(0.001, (lx-ax)*sx), sy*max(0.001, (ly-ay)*sy)
+            tx, ty = self.rotate_point(ax+dx, ay+dy, ax, ay, angle)
+            cx, cy = (ax+tx)/2, (ay+ty)/2
+            w, h = abs(dx), abs(dy)
+            obj['coords'] = [cx-w/2, cy-h/2, cx+w/2, cy+h/2]
+            obj['radii_cm'] = fit_corner_radii(drag['radii'], w, h)
+            # Update numeric fields without re-applying geometry during the drag.
+            self._switching_measure = True
+            try:
+                if self.prop_width is not None: self.prop_width.set(f'{w:.12g}')
+                if self.prop_height is not None: self.prop_height.set(f'{h:.12g}')
+            finally:
+                self._switching_measure = False
+        elif obj['type'] == 'line':
+            if math.hypot(tx-ax,ty-ay) < 0.000001:
+                return
+            cx, cy = (ax+tx)/2, (ay+ty)/2
+            fixed = self.rotate_point(ax,ay,cx,cy,-angle)
+            moving = self.rotate_point(tx,ty,cx,cy,-angle)
+            obj['coords'] = [*moving,*fixed] if drag['handle']==0 else [*fixed,*moving]
+
     def hit_corner(self, x, y):
         ox, oy, scale = self.canvas_geometry()
         best, distance = None, 10.0
         for index in range(len(self.objects)-1, -1, -1):
             obj = self.objects[index]
-            if obj['type'] != 'rectangle':
+            if obj['type'] != 'rectangle' or obj.get('template') in TEMPLATES or obj.get('source_id'):
                 continue
             for corner, (px, py) in enumerate(self.rectangle_corners(obj, ox, oy, scale)):
                 d = math.hypot(x-px, y-py)
@@ -432,6 +938,7 @@ class App:
         return best
 
     def fillet_corner(self, event):
+        before = self.snapshot()
         hit = self.hit_corner(event.x, event.y)
         if hit is None:
             self.fillet_notice = 'Выберите точку угла прямоугольника'
@@ -462,13 +969,125 @@ class App:
                         self.fillet_notice = f'Радиус слишком большой. Максимум: {maximum:.6g} см'
                     else:
                         radii[corner] = min(radius, maximum)
-                        obj['radii_cm'] = radii
+                        if radius > 0:
+                            obj['radii_cm'] = radii
                         self.fillet_notice = (f'Скругление: {radius:g} см' if radius else
                                               'Угол уже острый')
+        self.record_undo(before)
         self.fillet_status.configure(text=self.fillet_notice)
         self.draw_canvas()
 
+    def boundary_distance(self, obj, x, y, ox, oy, scale):
+        x1, y1, x2, y2 = obj['coords']
+        left, right = sorted((ox+x1*scale, ox+x2*scale))
+        top, bottom = sorted((oy+y1*scale, oy+y2*scale))
+        cx, cy = (left+right)/2, (top+bottom)/2
+        if obj['type'] == 'circle':
+            # Circle outline is independent of its rotation.
+            rx, ry = (right-left)/2, (bottom-top)/2
+            if rx <= 0 or ry <= 0:
+                return math.inf
+            dx, dy = x-cx, y-cy
+            norm = math.hypot(dx/rx, dy/ry)
+            return math.hypot(dx-dx/norm, dy-dy/norm) if norm else min(rx, ry)
+        px, py = self.rotate_point(x, y, cx, cy, -obj.get('angle', 0))
+        radii = [r*scale for r in obj.get('radii_cm', [0]*4)]
+        path = rounded_rectangle_path(left, top, right, bottom, radii)
+        return min(segment_distance(px, py, a, b)
+                   for a,b in zip(path, path[1:]+path[:1]))
+
+    def contour_source(self, x, y, exclude=None):
+        # Prefer precisely clicked boundaries over the interiors of overlapping shapes.
+        ox, oy, scale = self.canvas_geometry()
+        best, best_distance = None, math.inf
+        for index in range(len(self.objects)-1, -1, -1):
+            obj = self.objects[index]
+            if index == exclude or obj.get('shape_id') in self.invalid_contours or obj['type'] not in ('rectangle', 'circle'):
+                continue
+            distance = self.boundary_distance(obj, x, y, ox, oy, scale)
+            tolerance = max(7, obj.get('thickness',2)*scale/(200/2.54)/2 + 3)
+            if distance <= tolerance and distance < best_distance:
+                best, best_distance = index, distance
+        return best if best is not None else self.hit_object(x, y, closed_only=True, exclude=exclude, prefer_outline=False)
+
+    def create_contour(self, event):
+        before = self.snapshot()
+        source = self.contour_source(event.x, event.y)
+        if source is None:
+            self.contour_notice = 'Выберите замкнутую фигуру: прямоугольник или круг'
+        else:
+            try:
+                offset = float(self.contour_offset.get().strip().replace(',', '.'))
+                thickness = float(self.contour_thickness.get().strip().replace(',', '.'))
+            except ValueError:
+                self.contour_notice = 'Проверьте числовые значения отступа и толщины'
+            else:
+                try:
+                    contour = offset_shape(self.objects[source], offset, thickness,
+                                           self.contour_side.get() == 'Наружу')
+                except ValueError as exc:
+                    self.contour_notice = str(exc)
+                else:
+                    base = self.objects[source]
+                    if not base.get('shape_id'): base['shape_id'] = uuid.uuid4().hex
+                    contour.update({'shape_id': uuid.uuid4().hex, 'source_id': base['shape_id'],
+                                    'offset_mm': offset, 'offset_outward': self.contour_side.get() == 'Наружу'})
+                    self.objects.append(contour)
+                    self.selected = len(self.objects)-1
+                    self.contour_notice = f'Контур создан: {offset:g} мм, {self.contour_side.get().lower()}'
+        self.record_undo(before)
+        self.contour_status.configure(text=self.contour_notice)
+        self.draw_canvas()
+
+    def recalculate_contours(self):
+        lookup = {obj['shape_id']:obj for obj in self.objects if obj.get('shape_id')}
+        resolved = {key for key,obj in lookup.items() if not obj.get('source_id')}
+        pending = {key:obj for key,obj in lookup.items() if obj.get('source_id')}
+        invalid = set()
+        while pending:
+            progressed = False
+            for key, obj in list(pending.items()):
+                parent = obj['source_id']
+                if parent not in lookup or parent in invalid:
+                    invalid.add(key)
+                elif parent in resolved:
+                    try:
+                        geometry = offset_shape(lookup[parent], obj['offset_mm'],
+                                                obj.get('thickness',2),obj['offset_outward'])
+                    except (ValueError, KeyError, TypeError):
+                        invalid.add(key)
+                    else:
+                        obj['coords'] = geometry['coords']
+                        obj['angle'] = geometry['angle']
+                        obj['direction'] = 'center'
+                        if obj['type']=='rectangle':
+                            obj['radii_cm'] = geometry.get('radii_cm',[0]*4)
+                        resolved.add(key)
+                else:
+                    continue
+                pending.pop(key)
+                progressed = True
+            if not progressed:
+                invalid.update(pending)
+                break
+        self.invalid_contours = invalid
+
+    def update_stats(self):
+        if hasattr(self,'stats_warning') and self.stats_warning.winfo_exists():
+            if self.invalid_contours:
+                self.stats_warning.configure(text=f'Не помещается контуров: {len(self.invalid_contours)}')
+                self.stats_warning.pack(anchor='e')
+            else:
+                self.stats_warning.pack_forget()
+        if self.selected is None or not 0 <= self.selected < len(self.objects) or self.objects[self.selected].get('shape_id') in self.invalid_contours:
+            self.stats_length.set('—')
+            return
+        length = contour_length_cm(self.objects[self.selected])
+        self.stats_length.set(f'{length*10:.2f} мм'.replace('.', ','))
+
     def draw_canvas(self):
+        self.recalculate_contours()
+        self.update_stats()
         if not self.dimensions or not hasattr(self, 'area'):
             return
         c = THEMES[self.theme]
@@ -478,6 +1097,8 @@ class App:
         width, height = self.dimensions
         area.create_rectangle(ox, oy, ox+width*scale, oy+height*scale, fill=c['surface'], outline=c['border'])
         for index, obj in enumerate(self.objects):
+            if obj.get('shape_id') in self.invalid_contours:
+                continue
             x1, y1, x2, y2 = obj['coords']
             x1, y1, x2, y2 = ox+x1*scale, oy+y1*scale, ox+x2*scale, oy+y2*scale
             cx, cy = (x1+x2)/2, (y1+y2)/2
@@ -502,14 +1123,14 @@ class App:
                                              fill='#3b82f6', width=1, dash=(4, 4))
             elif obj['type'] == 'circle':
                 left, right = sorted((x1, x2)); top, bottom = sorted((y1, y2))
-                delta = (stroke/2) * (1 if obj.get('direction', 'inside') == 'inside' else -1)
+                delta = (stroke/2) * {'inside': 1, 'outside': -1, 'center': 0}.get(obj.get('direction'), 1)
                 if delta > 0: delta = min(delta, (right-left)/2, (bottom-top)/2)
                 area.create_oval(left+delta, top+delta, right-delta, bottom-delta, outline=color, width=stroke)
                 if selected:
                     area.create_oval(left, top, right, bottom, outline='#3b82f6', dash=(4, 4), width=1)
             else:
                 left, right = sorted((x1, x2)); top, bottom = sorted((y1, y2))
-                delta = (stroke/2) * (1 if obj.get('direction', 'inside') == 'inside' else -1)
+                delta = (stroke/2) * {'inside': 1, 'outside': -1, 'center': 0}.get(obj.get('direction'), 1)
                 if delta > 0: delta = min(delta, (right-left)/2, (bottom-top)/2)
                 radii = fit_corner_radii([r*scale for r in obj.get('radii_cm', [0]*4)],
                                          right-left, bottom-top)
@@ -519,27 +1140,62 @@ class App:
                                                   right-inset, bottom-inset, offset_radii)
                     return [v for x, y in path for v in self.rotate_point(x, y, cx, cy, angle)]
                 points = rectangle_points(delta)
-                area.create_polygon(*points, fill='', outline=color, width=stroke, joinstyle='miter')
+                if obj.get('template') in TEMPLATES:
+                    # Fill the nominal reference shape, while leaving its stroke centered.
+                    area.create_polygon(*rectangle_points(0), fill=color, outline=color,
+                                        width=stroke, joinstyle='miter')
+                else:
+                    area.create_polygon(*points, fill='', outline=color, width=stroke, joinstyle='miter')
                 if selected and self.tool != 'fillet':
                     points = rectangle_points(0)
                     area.create_polygon(*points, fill='', outline='#3b82f6', dash=(4, 4), width=1)
 
         # Overlay handles last so other outlines cannot obscure the clickable points.
         for index, obj in enumerate(self.objects):
-            if obj['type'] != 'rectangle' or not (self.tool == 'fillet' or
-                    (self.tool == 'cursor' and index == self.selected)):
+            if obj.get('template') in TEMPLATES or obj.get('source_id') or obj.get('shape_id') in self.invalid_contours:
                 continue
-            for (px, py), radius in zip(self.rectangle_corners(obj, ox, oy, scale),
-                                        obj.get('radii_cm', [0]*4)):
-                size = 5 if self.tool == 'fillet' else 3
-                area.create_oval(px-size, py-size, px+size, py+size,
-                    fill='#3b82f6' if radius > 0 else c['surface'],
-                    outline='#3b82f6', width=2 if self.tool == 'fillet' else 1)
+            if self.tool == 'fillet' and obj['type'] == 'rectangle':
+                handles = self.rectangle_corners(obj, ox, oy, scale)
+                for (px, py), radius in zip(handles, obj.get('radii_cm', [0]*4)):
+                    size = 5
+                    area.create_oval(px-size, py-size, px+size, py+size,
+                        fill='#3b82f6' if radius > 0 else c['surface'],
+                        outline='#3b82f6', width=2)
+            elif self.tool == 'cursor' and index == self.selected:
+                for px, py in self.shape_handles(obj, ox, oy, scale):
+                    size = 5
+                    area.create_oval(px-size, py-size, px+size, py+size,
+                        fill=c['surface'], outline='#3b82f6', width=2)
 
-    def hit_object(self, x, y):
+    def hit_object(self, x, y, closed_only=False, exclude=None, prefer_outline=True):
         ox, oy, scale = self.canvas_geometry()
+        if prefer_outline and any(obj.get('source_id') for obj in self.objects):
+            # Nearby connected outlines may be only a few pixels apart. Pick the closest path.
+            best, best_distance = None, math.inf
+            for index in range(len(self.objects)-1, -1, -1):
+                obj = self.objects[index]
+                if index == exclude or obj.get('shape_id') in self.invalid_contours: continue
+                if obj['type'] == 'line':
+                    if closed_only: continue
+                    handles = self.shape_handles(obj,ox,oy,scale)
+                    distance = segment_distance(x,y,*handles)
+                else:
+                    distance = self.boundary_distance(obj,x,y,ox,oy,scale)
+                tolerance = max(7,obj.get('thickness',2)*scale/(200/2.54)/2+3)
+                if distance <= tolerance and distance < best_distance:
+                    best, best_distance = index, distance
+            if best is not None: return best
         for index in range(len(self.objects)-1, -1, -1):
             obj = self.objects[index]
+            if index == exclude or obj.get('shape_id') in self.invalid_contours: continue
+            if closed_only and obj['type'] == 'line':
+                continue
+            if obj['type'] in ('rectangle', 'circle') and obj.get('direction') == 'center' and obj.get('template') not in TEMPLATES:
+                tolerance = max(7, obj.get('thickness',2)*scale/(200/2.54)/2 + 3)
+                if self.boundary_distance(obj, x, y, ox, oy, scale) <= tolerance:
+                    # Filled-area hit testing would make an outer contour hide its source.
+                    return index
+                continue
             x1, y1, x2, y2 = obj['coords']
             x1, y1, x2, y2 = ox+x1*scale, oy+y1*scale, ox+x2*scale, oy+y2*scale
             px, py = self.rotate_point(x, y, (x1+x2)/2, (y1+y2)/2, -obj.get('angle', 0))
@@ -568,14 +1224,29 @@ class App:
         return None
 
     def pointer_down(self, event):
+        self.finish_drag_history()
         self.area.focus_set()
         if self.tool == 'fillet':
             self.fillet_corner(event)
             return
+        if self.tool == 'contour':
+            self.create_contour(event)
+            return
+        if self.tool == 'link_contour':
+            self.link_existing_contour(event)
+            return
         x, y = self.to_model(event.x, event.y)
+        if self.tool == 'template':
+            self.place_template(x, y)
+            return
         if self.tool == 'cursor':
+            before = self.snapshot()
+            if self.resize_handle(event, x, y):
+                self.drag_snapshot = before
+                return
             self.selected = self.hit_object(event.x, event.y)
-            if self.selected is not None:
+            if self.selected is not None and not self.objects[self.selected].get('source_id'):
+                self.drag_snapshot = before
                 self.drag = {'mode': 'move', 'start': (x, y), 'coords': self.objects[self.selected]['coords'][:]}
             else:
                 self.drag = None
@@ -586,6 +1257,7 @@ class App:
             except ValueError:
                 messagebox.showerror('Параметры объекта', 'Проверьте числовые значения параметров.', parent=self.root)
                 return
+            self.drag_snapshot = self.snapshot()
             self.style = {k: values[k] for k in ('color', 'thickness', 'direction', 'angle')}
             self.objects.append(dict({'type': self.tool, 'coords': [x, y, x, y]}, **self.style))
             self.selected = len(self.objects)-1
@@ -601,7 +1273,9 @@ class App:
         else:
             x, y = self.to_model(event.x, event.y)
             sx, sy = self.drag['start']
-            if mode == 'move':
+            if mode == 'resize':
+                self.resize_drag(x, y)
+            elif mode == 'move':
                 original = self.drag['coords']
                 self.objects[self.selected]['coords'] = [original[0]+x-sx, original[1]+y-sy, original[2]+x-sx, original[3]+y-sy]
             else:
@@ -625,17 +1299,26 @@ class App:
             if math.hypot(coords[2]-coords[0], coords[3]-coords[1]) < 0.000001:
                 self.objects.pop(self.selected)
                 self.selected = None
-        was_draw = self.drag and self.drag['mode'] == 'draw'
+        refresh_properties = self.drag and self.drag['mode'] in ('draw', 'resize')
         self.drag = None
-        if was_draw: self.show_properties()
+        self.finish_drag_history()
+        if refresh_properties: self.show_properties()
         self.draw_canvas()
 
     def delete_selected(self, event=None):
         if event is not None and isinstance(event.widget, (tk.Entry, tk.Text)):
             return
         if self.dimensions and self.tool == 'cursor' and self.selected is not None:
-            self.objects.pop(self.selected)
+            before = self.snapshot()
+            removed = self.objects[self.selected]
+            ids = {removed.get('shape_id')} if removed.get('shape_id') else set()
+            while ids:
+                children = {obj['shape_id'] for obj in self.objects if obj.get('source_id') in ids}
+                if children.issubset(ids): break
+                ids.update(children)
+            self.objects = [obj for obj in self.objects if obj is not removed and obj.get('shape_id') not in ids]
             self.selected = None
+            self.record_undo(before)
             self.show_properties()
             self.draw_canvas()
 
@@ -684,15 +1367,19 @@ class App:
     def new(self):
         dimensions = self.ask_dimensions()
         if dimensions:
+            self.reset_history()
             self.dimensions, self.path = dimensions, None
             self.objects, self.selected, self.pan, self.tool = [], None, [0, 0], 'cursor'
+            self.invalid_contours.clear()
             self.zoom = None
             self.render()
 
     def resize(self):
         dimensions = self.ask_dimensions(self.dimensions)
         if dimensions:
+            before = self.snapshot()
             self.dimensions = dimensions
+            self.record_undo(before)
             self.render()
 
     def save(self, save_as=False):
@@ -700,6 +1387,7 @@ class App:
         if save_as or not path:
             path = filedialog.asksaveasfilename(parent=self.root, title='Сохранить файл', initialdir=self.recent_directory(), defaultextension='.lcad', filetypes=[('Файл LeatherCad', '*.lcad'), ('Все файлы', '*.*')])
         if not path: return
+        self.recalculate_contours()
         try:
             with open(path, 'w', encoding='utf-8') as f: json.dump({'format': 'LeatherCad', 'version': 1, 'width_cm': self.dimensions[0], 'height_cm': self.dimensions[1], 'objects': self.objects}, f, ensure_ascii=False, indent=2)
         except OSError as e:
@@ -721,6 +1409,7 @@ class App:
             objects = data.get('objects', [])
             if not isinstance(objects, list): raise ValueError('Некорректный список объектов')
             validated = []
+            shape_ids = set()
             for obj in objects:
                 if not isinstance(obj, dict) or obj.get('type') not in ('rectangle', 'circle', 'line') or not isinstance(obj.get('coords'), list) or len(obj['coords']) != 4:
                     raise ValueError('Некорректный объект')
@@ -731,7 +1420,7 @@ class App:
                 direction = obj.get('direction', 'inside')
                 angle = float(obj.get('angle', 0))
                 if not math.isfinite(angle): raise ValueError('Некорректный угол поворота')
-                if not isinstance(color, str) or len(color) != 7 or color[0] != '#' or any(ch not in '0123456789abcdefABCDEF' for ch in color[1:]) or not math.isfinite(thickness) or not 0 < thickness <= 100000 or direction not in ('inside', 'outside'):
+                if not isinstance(color, str) or len(color) != 7 or color[0] != '#' or any(ch not in '0123456789abcdefABCDEF' for ch in color[1:]) or not math.isfinite(thickness) or not 0 < thickness <= 100000 or direction not in ('inside', 'outside', 'center'):
                     raise ValueError('Некорректные параметры контура')
                 item = {'type': obj['type'], 'coords': coords, 'color': color,
                         'thickness': thickness, 'direction': direction, 'angle': angle % 360}
@@ -744,14 +1433,50 @@ class App:
                         raise ValueError('Некорректные радиусы скругления')
                     item['radii_cm'] = fit_corner_radii(radii, abs(coords[2]-coords[0]),
                                                        abs(coords[3]-coords[1]))
+                if 'template' in obj:
+                    kind = obj['template']
+                    if not isinstance(kind, str) or kind not in TEMPLATES or obj['type'] != 'rectangle':
+                        raise ValueError('Некорректный шаблон')
+                    cx, cy = (coords[0]+coords[2])/2, (coords[1]+coords[3])/2
+                    fixed = make_template(kind, cx, cy)
+                    fixed.update({'angle': angle % 360, 'color': color,
+                                  'thickness': thickness, 'direction': 'center'})
+                    item = fixed
+                if 'shape_id' in obj:
+                    key = obj['shape_id']
+                    if not isinstance(key,str) or not key or key in shape_ids:
+                        raise ValueError('Некорректный идентификатор фигуры')
+                    shape_ids.add(key)
+                    item['shape_id'] = key
+                if 'source_id' in obj:
+                    parent = obj['source_id']
+                    offset = float(obj['offset_mm'])
+                    outward = obj['offset_outward']
+                    if not isinstance(parent,str) or not parent or not item.get('shape_id') or item.get('template') or item['type'] not in ('rectangle','circle') or not math.isfinite(offset) or not 0 < offset <= 1000000 or not isinstance(outward,bool):
+                        raise ValueError('Некорректная связь контура')
+                    item.update({'source_id':parent,'offset_mm':offset,'offset_outward':outward,'direction':'center'})
                 validated.append(item)
+            references = {obj['shape_id']:obj for obj in validated if obj.get('shape_id')}
+            for obj in validated:
+                if not obj.get('source_id'): continue
+                seen = {obj['shape_id']}
+                current = obj
+                while current.get('source_id'):
+                    key = current['source_id']
+                    if key in seen or key not in references or references[key]['type'] != current['type']:
+                        raise ValueError('Некорректная зависимость контура')
+                    seen.add(key)
+                    current = references[key]
+
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             messagebox.showerror('Не удалось открыть файл', str(e), parent=self.root)
             return
+        self.reset_history()
         self.dimensions, self.path = dimensions, path
         self.remember_project(path)
         self.objects, self.selected, self.pan, self.tool = validated, None, [0, 0], 'cursor'
         self.zoom = None
+        self.recalculate_contours()
         self.render()
 
 if __name__ == '__main__':
