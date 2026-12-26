@@ -5,8 +5,9 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, colorchooser
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-PREFS = os.path.join(APP_DIR, 'settings.json')
-RECENTS = os.path.join(APP_DIR, 'recent_projects.json')
+DATA_DIR = os.path.abspath(os.environ.get('LEATHERCAD_DATA_DIR', APP_DIR))
+PREFS = os.path.join(DATA_DIR, 'settings.json')
+RECENTS = os.path.join(DATA_DIR, 'recent_projects.json')
 THEMES = {
     'light': {'bg':'#f6f6f4', 'surface':'#ffffff', 'text':'#222321', 'muted':'#777a75', 'border':'#dedfda', 'accent':'#292b28', 'accent_text':'#ffffff'},
     'dark': {'bg':'#1c1d1b', 'surface':'#292b28', 'text':'#eeeeea', 'muted':'#a2a59e', 'border':'#41443e', 'accent':'#eeeeea', 'accent_text':'#20211f'},
