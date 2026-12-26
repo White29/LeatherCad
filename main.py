@@ -13,6 +13,35 @@ THEMES = {
     'dark': {'bg':'#1c1d1b', 'surface':'#292b28', 'text':'#eeeeea', 'muted':'#a2a59e', 'border':'#41443e', 'accent':'#eeeeea', 'accent_text':'#20211f'},
 }
 
+# Corner order in the rectangle's own unrotated coordinate system: TL, TR, BR, BL.
+# Radii are always model-space centimetres, never screen pixels.
+def fit_corner_radii(radii, width, height):
+    values = [max(0.0, float(r)) for r in radii]
+    limits = ((width, values[0]+values[1]), (height, values[1]+values[2]),
+              (width, values[2]+values[3]), (height, values[3]+values[0]))
+    factor = min([1.0] + [max(0.0, side)/total for side, total in limits if total > 0])
+    return [r*factor for r in values]
+
+
+def rounded_rectangle_path(left, top, right, bottom, radii):
+    """Clockwise tangent quarter-circle boundary, sampled for Tk's polygon."""
+    radii = fit_corner_radii(radii, right-left, bottom-top)
+    vertices = ((left, top, 180), (right, top, 270),
+                (right, bottom, 0), (left, bottom, 90))
+    signs = ((1, 1), (-1, 1), (-1, -1), (1, -1))
+    points = []
+    for (x, y, start), (sx, sy), radius in zip(vertices, signs, radii):
+        if radius <= 1e-9:
+            points.append((x, y))
+            continue
+        cx, cy = x+sx*radius, y+sy*radius
+        steps = max(6, min(128, math.ceil(math.pi/2 * math.sqrt(radius/0.8))))
+        for j in range(steps+1):
+            t = math.radians(start + 90*j/steps)
+            points.append((cx+radius*math.cos(t), cy+radius*math.sin(t)))
+    return points
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -40,6 +69,8 @@ class App:
         self.path = None
         self.objects = []
         self.tool = 'cursor'
+        self.fillet_radius = tk.StringVar(master=root, value='0.5')
+        self.fillet_notice = None
         self.selected = None
         self.pan = [0, 0]
         self.zoom = None
@@ -202,7 +233,7 @@ class App:
             workspace.pack(fill='both', expand=True, padx=(18, 24), pady=(8, 24))
             toolbar = tk.Frame(workspace, bg=c['bg'])
             toolbar.pack(side='left', fill='y', padx=(0, 8))
-            for name, label in [('cursor', '↖'), ('rectangle', '□'), ('circle', '○'), ('line', '╱')]:
+            for name, label in [('cursor', '↖'), ('rectangle', '□'), ('circle', '○'), ('line', '╱'), ('fillet', '╭')]:
                 button = self.button(toolbar, label, lambda n=name: self.select_tool(n), width=3)
                 if self.tool == name:
                     button.configure(bg=c['border'])
@@ -231,6 +262,7 @@ class App:
         self.tool = tool
         self.selected = None
         self.drag = None
+        self.fillet_notice = None
         self.render()
 
     def canvas_geometry(self):
@@ -254,6 +286,25 @@ class App:
 
     def show_properties(self):
         for child in self.properties.winfo_children(): child.destroy()
+        if self.tool == 'fillet':
+            c = THEMES[self.theme]
+            row = tk.Frame(self.properties, bg=c['bg'])
+            row.pack(fill='x', pady=(0, 7))
+            tk.Label(row, text='Скругление углов', bg=c['bg'], fg=c['text'],
+                     font=('Segoe UI', 10, 'bold')).pack(side='left', padx=(6, 12))
+            tk.Label(row, text='Радиус, см', bg=c['bg'], fg=c['text'],
+                     font=('Segoe UI', 9)).pack(side='left', padx=(0, 4))
+            tk.Entry(row, textvariable=self.fillet_radius, width=7,
+                     font=('Segoe UI', 10)).pack(side='left')
+            presets = ('0', '0.1', '0.2', '0.5', '1', '2', '3', '5', '10')
+            preset_btn = self.button(row, '▾', lambda: self.menu(preset_btn,
+                [(f'{r} см', lambda value=r: self.fillet_radius.set(value)) for r in presets]))
+            preset_btn.pack(side='left', padx=(2, 8))
+            self.fillet_status = tk.Label(row, text=self.fillet_notice or
+                'Клик по точке — скруглить; повторный клик — убрать',
+                bg=c['bg'], fg=c['muted'], font=('Segoe UI', 9), anchor='w')
+            self.fillet_status.pack(side='left', fill='x', expand=True)
+            return
         obj = self.objects[self.selected] if self.selected is not None else None
         kind = obj['type'] if obj else (self.tool if self.tool != 'cursor' else None)
         if not kind: return
@@ -331,6 +382,8 @@ class App:
             if width is not None: x2 = x1 + math.copysign(width, x2-x1 or 1)
             if height is not None: y2 = y1 + math.copysign(height, y2-y1 or 1)
             obj['coords'] = [x1, y1, x2, y2]
+            if obj['type'] == 'rectangle' and 'radii_cm' in obj:
+                obj['radii_cm'] = fit_corner_radii(obj['radii_cm'], abs(x2-x1), abs(y2-y1))
             self.draw_canvas()
         return True
 
@@ -356,6 +409,64 @@ class App:
         dx, dy = x-cx, y-cy
         return (cx + dx*math.cos(radians) - dy*math.sin(radians),
                 cy + dx*math.sin(radians) + dy*math.cos(radians))
+
+    def rectangle_corners(self, obj, ox, oy, scale):
+        x1, y1, x2, y2 = obj['coords']
+        left, right = sorted((ox+x1*scale, ox+x2*scale))
+        top, bottom = sorted((oy+y1*scale, oy+y2*scale))
+        cx, cy = (left+right)/2, (top+bottom)/2
+        return [self.rotate_point(x, y, cx, cy, obj.get('angle', 0))
+                for x, y in ((left, top), (right, top), (right, bottom), (left, bottom))]
+
+    def hit_corner(self, x, y):
+        ox, oy, scale = self.canvas_geometry()
+        best, distance = None, 10.0
+        for index in range(len(self.objects)-1, -1, -1):
+            obj = self.objects[index]
+            if obj['type'] != 'rectangle':
+                continue
+            for corner, (px, py) in enumerate(self.rectangle_corners(obj, ox, oy, scale)):
+                d = math.hypot(x-px, y-py)
+                if d < distance:
+                    best, distance = (index, corner), d
+        return best
+
+    def fillet_corner(self, event):
+        hit = self.hit_corner(event.x, event.y)
+        if hit is None:
+            self.fillet_notice = 'Выберите точку угла прямоугольника'
+        else:
+            index, corner = hit
+            obj = self.objects[index]
+            self.selected = index
+            x1, y1, x2, y2 = obj['coords']
+            width, height = abs(x2-x1), abs(y2-y1)
+            radii = fit_corner_radii(obj.get('radii_cm', [0]*4), width, height)
+            # Clicking a rounded corner always restores the original sharp corner.
+            if radii[corner] > 0:
+                radii[corner] = 0.0
+                obj['radii_cm'] = radii
+                self.fillet_notice = 'Скругление убрано'
+            else:
+                try:
+                    radius = float(self.fillet_radius.get().strip().replace(',', '.'))
+                    if not math.isfinite(radius) or radius < 0:
+                        raise ValueError()
+                except ValueError:
+                    self.fillet_notice = 'Введите неотрицательный радиус в сантиметрах'
+                else:
+                    horizontal = corner ^ 1
+                    vertical = 3-corner
+                    maximum = max(0.0, min(width-radii[horizontal], height-radii[vertical]))
+                    if radius > maximum + 1e-9:
+                        self.fillet_notice = f'Радиус слишком большой. Максимум: {maximum:.6g} см'
+                    else:
+                        radii[corner] = min(radius, maximum)
+                        obj['radii_cm'] = radii
+                        self.fillet_notice = (f'Скругление: {radius:g} см' if radius else
+                                              'Угол уже острый')
+        self.fillet_status.configure(text=self.fillet_notice)
+        self.draw_canvas()
 
     def draw_canvas(self):
         if not self.dimensions or not hasattr(self, 'area'):
@@ -400,14 +511,30 @@ class App:
                 left, right = sorted((x1, x2)); top, bottom = sorted((y1, y2))
                 delta = (stroke/2) * (1 if obj.get('direction', 'inside') == 'inside' else -1)
                 if delta > 0: delta = min(delta, (right-left)/2, (bottom-top)/2)
+                radii = fit_corner_radii([r*scale for r in obj.get('radii_cm', [0]*4)],
+                                         right-left, bottom-top)
                 def rectangle_points(inset):
-                    corners = [(left+inset, top+inset), (right-inset, top+inset), (right-inset, bottom-inset), (left+inset, bottom-inset)]
-                    return [v for x, y in corners for v in self.rotate_point(x, y, cx, cy, angle)]
+                    offset_radii = [max(0.0, r-inset) if r > 0 else 0 for r in radii]
+                    path = rounded_rectangle_path(left+inset, top+inset,
+                                                  right-inset, bottom-inset, offset_radii)
+                    return [v for x, y in path for v in self.rotate_point(x, y, cx, cy, angle)]
                 points = rectangle_points(delta)
                 area.create_polygon(*points, fill='', outline=color, width=stroke, joinstyle='miter')
-                if selected:
+                if selected and self.tool != 'fillet':
                     points = rectangle_points(0)
                     area.create_polygon(*points, fill='', outline='#3b82f6', dash=(4, 4), width=1)
+
+        # Overlay handles last so other outlines cannot obscure the clickable points.
+        for index, obj in enumerate(self.objects):
+            if obj['type'] != 'rectangle' or not (self.tool == 'fillet' or
+                    (self.tool == 'cursor' and index == self.selected)):
+                continue
+            for (px, py), radius in zip(self.rectangle_corners(obj, ox, oy, scale),
+                                        obj.get('radii_cm', [0]*4)):
+                size = 5 if self.tool == 'fillet' else 3
+                area.create_oval(px-size, py-size, px+size, py+size,
+                    fill='#3b82f6' if radius > 0 else c['surface'],
+                    outline='#3b82f6', width=2 if self.tool == 'fillet' else 1)
 
     def hit_object(self, x, y):
         ox, oy, scale = self.canvas_geometry()
@@ -424,6 +551,16 @@ class App:
             elif obj['type'] == 'rectangle':
                 left, right = sorted((x1, x2)); top, bottom = sorted((y1, y2))
                 hit = left-6 <= px <= right+6 and top-6 <= py <= bottom+6
+                if hit:
+                    radii = fit_corner_radii([r*scale for r in obj.get('radii_cm', [0]*4)],
+                                             right-left, bottom-top)
+                    for (vx, vy, sx, sy), radius in zip(
+                            ((left, top, 1, 1), (right, top, -1, 1),
+                             (right, bottom, -1, -1), (left, bottom, 1, -1)), radii):
+                        if radius > 0 and (px-vx)*sx < radius and (py-vy)*sy < radius:
+                            cx, cy = vx+sx*radius, vy+sy*radius
+                            hit = math.hypot(px-cx, py-cy) <= radius+6
+                            break
             else:
                 radius = abs(x2-x1)/2
                 hit = math.hypot(px-(x1+x2)/2, py-(y1+y2)/2) <= radius + 7
@@ -432,6 +569,9 @@ class App:
 
     def pointer_down(self, event):
         self.area.focus_set()
+        if self.tool == 'fillet':
+            self.fillet_corner(event)
+            return
         x, y = self.to_model(event.x, event.y)
         if self.tool == 'cursor':
             self.selected = self.hit_object(event.x, event.y)
@@ -593,7 +733,18 @@ class App:
                 if not math.isfinite(angle): raise ValueError('Некорректный угол поворота')
                 if not isinstance(color, str) or len(color) != 7 or color[0] != '#' or any(ch not in '0123456789abcdefABCDEF' for ch in color[1:]) or not math.isfinite(thickness) or not 0 < thickness <= 100000 or direction not in ('inside', 'outside'):
                     raise ValueError('Некорректные параметры контура')
-                validated.append({'type': obj['type'], 'coords': coords, 'color': color, 'thickness': thickness, 'direction': direction, 'angle': angle % 360})
+                item = {'type': obj['type'], 'coords': coords, 'color': color,
+                        'thickness': thickness, 'direction': direction, 'angle': angle % 360}
+                if obj['type'] == 'rectangle' and 'radii_cm' in obj:
+                    radii = obj['radii_cm']
+                    if not isinstance(radii, list) or len(radii) != 4:
+                        raise ValueError('Некорректные радиусы скругления')
+                    radii = [float(r) for r in radii]
+                    if any(not math.isfinite(r) or not 0 <= r <= 2000000 for r in radii):
+                        raise ValueError('Некорректные радиусы скругления')
+                    item['radii_cm'] = fit_corner_radii(radii, abs(coords[2]-coords[0]),
+                                                       abs(coords[3]-coords[1]))
+                validated.append(item)
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             messagebox.showerror('Не удалось открыть файл', str(e), parent=self.root)
             return
