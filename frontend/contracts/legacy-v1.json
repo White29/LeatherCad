@@ -1,0 +1,11 @@
+{
+  "format": "LeatherCad",
+  "version": 1,
+  "width_cm": 100,
+  "height_cm": 70,
+  "objects": [
+    {"type":"rectangle","coords":[10,10,30,20],"color":"#808080","thickness":2,"direction":"inside","angle":0,"radii_cm":[1,1,1,1],"shape_id":"base"},
+    {"type":"rectangle","coords":[10.3,10.3,29.7,19.7],"color":"#808080","thickness":2,"direction":"center","angle":0,"radii_cm":[0.7,0.7,0.7,0.7],"shape_id":"contour","source_id":"base","offset_mm":3,"offset_outward":false},
+    {"type":"rectangle","coords":[40,10,48.56,15.398],"color":"#c5c9ce","thickness":2,"direction":"center","angle":0,"radii_cm":[0.3,0.3,0.3,0.3],"template":"card"}
+  ]
+}

@@ -215,5 +215,15 @@ def build(check=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
-    build(parser.parse_args().check)
+    parser.add_argument("--legacy-tkinter", action="store_true",
+                        help="Build the original Python interface")
+    args = parser.parse_args()
+    if args.legacy_tkinter:
+        build(args.check)
+    else:
+        command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                   "-File", str(ROOT / "build_portable_web.ps1")]
+        if args.check:
+            command.append("-Check")
+        subprocess.run(command, check=True)
 

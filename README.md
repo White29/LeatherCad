@@ -1,5 +1,23 @@
 # LeatherCAD
 
+## Portable с интерфейсом Angular
+
+Запустите `LeatherCad-portable/LeatherCAD.exe`. Интерфейс и среда Electron находятся рядом с EXE. Для запуска на 64-битной Windows не нужны Node.js, Python или подключение к сети.
+
+Переносите папку `LeatherCad-portable` целиком. Старые файлы Python остаются в ней для совместимости с исходной версией.
+
+Для обновления portable-сборки из исходников на компьютере разработчика выполните из корня проекта
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_portable_web.ps1
+```
+
+Для сборки нужны установленные зависимости `frontend/`. Скрипт использует локальную среду Electron и копирует готовую сборку в portable-папку.
+
+Большой файл `LeatherCad-portable/LeatherCAD.exe` хранится через Git LFS. Перед клонированием или получением сборки установите Git LFS и выполните `git lfs install`. После клонирования при необходимости выполните `git lfs pull`.
+
+## Исходная версия Tkinter
+
 ## Установка и запуск (portable)
 
 1. Откройте [Releases](https://github.com/White29/LeatherCad/releases) и скачайте ZIP-архив `LeatherCad-v0.0.2-portable-win64.zip`.

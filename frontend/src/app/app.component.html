@@ -1,0 +1,209 @@
+<div class="shell" [class.dark]="store.theme()==='dark'">
+  <input #fileInput type="file" accept=".lcad,.leathercad,application/json" hidden (change)="open($event)">
+  @if (home()) {
+    <header class="home-toolbar">
+      <div class="home-settings">
+        <button class="settings-button" [attr.aria-expanded]="settingsOpen()" (click)="settingsOpen.set(!settingsOpen())">Настройки</button>
+        @if (settingsOpen()) {
+          <div class="settings-menu">
+            <span>Тема</span>
+            <button [attr.aria-pressed]="store.theme()==='light'" (click)="store.theme.set('light'); settingsOpen.set(false)">Светлая</button>
+            <button [attr.aria-pressed]="store.theme()==='dark'" (click)="store.theme.set('dark'); settingsOpen.set(false)">Тёмная</button>
+          </div>
+        }
+      </div>
+    </header>
+    <main class="home-screen" aria-label="Главный экран">
+      <section class="home-create">
+        <div class="home-create-content">
+          <h1>LeatherCAD</h1>
+          <button class="create-button" aria-label="Создать файл" (click)="showDialog('new')">+</button>
+          <span class="create-caption">Создать файл</span>
+          <button class="open-button" (click)="requestOpen(fileInput)">Открыть файл…</button>
+        </div>
+      </section>
+      <section class="home-recent" aria-labelledby="recent-title">
+        <h2 id="recent-title">Недавние проекты</h2>
+        @if (recentProjects().length) {
+          <div class="recent-list">
+            @for (project of recentProjects(); track project.id) {
+              <button class="recent-project" [title]="project.path" (click)="openRecent(project)">
+                <strong>{{project.name}}</strong><span>{{project.path}}</span>
+              </button>
+            }
+          </div>
+        } @else {
+          <p>Здесь появятся открытые и сохранённые проекты</p>
+        }
+      </section>
+    </main>
+  } @else {
+  <header class="topbar">
+    <div class="command-group" role="group" aria-label="Файл">
+      <button class="icon-button" title="Главный экран" aria-label="Главный экран" (click)="goHome()"><lc-icon name="home"/></button>
+      <button class="icon-button" title="Новый проект" aria-label="Новый проект" (click)="showDialog('new')"><lc-icon name="new"/></button>
+      <button class="icon-button" title="Сохранить (Ctrl+S)" aria-label="Сохранить" (click)="save()"><lc-icon name="save"/></button>
+      <button class="icon-button" title="Открыть файл" aria-label="Открыть файл" (click)="requestOpen(fileInput)"><lc-icon name="open"/></button>
+      @if (desktopAvailable) {
+        <button class="icon-button" title="Сохранить как…" aria-label="Сохранить как" (click)="save(true)"><lc-icon name="saveAs"/></button>
+      }
+    </div>
+    <div class="command-group" role="group" aria-label="Правка">
+      <button class="icon-button" title="Отменить (Ctrl+Z)" aria-label="Отменить" [disabled]="!store.canUndo()" (click)="store.undo()"><lc-icon name="undo"/></button>
+      <button class="icon-button" title="Удалить фигуру (Delete)" aria-label="Удалить фигуру" [disabled]="!store.shape()" (click)="store.deleteSelected()"><lc-icon name="delete"/></button>
+    </div>
+    <div class="document-name" [title]="store.filename()">
+      <span>{{store.filename()}}</span>
+      @if (store.dirty()) { <span class="dirty" aria-label="Есть несохранённые изменения">●</span> }
+    </div>
+    <strong class="brand">LeatherCad</strong>
+    <button class="icon-button theme" title="Переключить тему" aria-label="Тёмная тема" [attr.aria-pressed]="store.theme()==='dark'"
+      (click)="store.theme.set(store.theme()==='dark' ? 'light' : 'dark')"><lc-icon name="theme"/></button>
+  </header>
+
+  <div class="object-bar" role="group" aria-labelledby="object-group">
+    <span class="object-label" id="object-group">Объект</span>
+    <button class="bar-button" [attr.aria-pressed]="store.tool()==='contour'" title="Создать контур по границе фигуры"
+      (click)="store.chooseTool('contour')"><lc-icon name="contour"/>Контур</button>
+    <button class="bar-button" [attr.aria-pressed]="store.tool()==='link'" [disabled]="!store.canLink()"
+      title="Связать выбранный контур с базовой фигурой" (click)="store.beginLink()"><lc-icon name="link"/>Связать контур</button>
+    <button class="bar-button sheet-size" title="Изменить размер холста" (click)="showDialog('resize')"><lc-icon name="resize"/>Размер холста</button>
+  </div>
+
+  <div class="workarea">
+    <aside class="tools" aria-label="Инструменты">
+      <div class="tool-group" role="group" aria-label="Навигация">
+        <button class="rail-button" title="Выбор" aria-label="Выбор" [attr.aria-pressed]="store.tool()==='cursor'"
+          (click)="store.chooseTool('cursor')"><lc-icon name="cursor"/></button>
+        <button class="rail-button" title="Вписать холст в окно" aria-label="Вписать холст в окно"
+          (click)="view.resetView()"><lc-icon name="fit"/></button>
+        <button class="rail-button" title="Панорама" aria-label="Панорама" [attr.aria-pressed]="store.tool()==='pan'"
+          (click)="store.chooseTool('pan')"><lc-icon name="pan"/></button>
+      </div>
+      <div class="tool-group" role="group" aria-label="Построение фигур">
+        @for (tool of drawingTools; track tool.id) {
+          <button class="rail-button" [title]="tool.label" [attr.aria-label]="tool.label" [attr.aria-pressed]="store.tool()===tool.id"
+            (click)="store.chooseTool(tool.id)"><lc-icon [name]="tool.id"/></button>
+        }
+      </div>
+      <div class="tool-group" role="group" aria-label="Скругления и шаблоны">
+        <button class="rail-button" title="Скругление" aria-label="Скругление" [attr.aria-pressed]="store.tool()==='fillet'"
+          (click)="store.chooseTool('fillet')"><lc-icon name="fillet"/></button>
+        <button class="rail-button" title="Шаблоны" aria-label="Шаблоны" [attr.aria-pressed]="store.tool()==='template'"
+          (click)="showDialog('templates')"><lc-icon name="template"/></button>
+      </div>
+    </aside>
+    <main class="workspace" aria-label="Рабочая область">
+      <lc-canvas #view></lc-canvas>
+      <footer class="status">
+        <span>{{store.document()?.width_cm}} × {{store.document()?.height_cm}} см</span>
+        <span>Колесо — масштаб · Средняя кнопка — перемещение</span>
+      </footer>
+    </main>
+    <aside class="inspector" aria-label="Параметры">
+      <div class="section-label">Параметры</div>
+      @if (store.tool()==='pan') {
+        <h2>Панорама</h2>
+        <p>Потяните холст для перемещения. Колесо меняет масштаб вокруг указателя.</p>
+      } @else if (store.tool()==='fillet') {
+        <h2>Скругление</h2>
+        <label>Радиус, см
+          <input type="number" min="0" step="any" [value]="store.radius" (change)="updateNumber('radius',$event)">
+        </label>
+        <p>Нажмите на угол прямоугольника. Повторный клик убирает скругление.</p>
+      } @else if (store.tool()==='contour') {
+        <h2>Контур</h2>
+        <label>Отступ, мм
+          <input type="number" min="0" step="any" [value]="store.offset" (change)="updateNumber('offset',$event)">
+        </label>
+        <label>Направление
+          <select [value]="store.outward ? 'outside' : 'inside'" (change)="updateSide($event)">
+            <option value="inside">Внутрь</option><option value="outside">Наружу</option>
+          </select>
+        </label>
+        <p>Нажмите на границу прямоугольника или круга.</p>
+      } @else if (store.tool()==='link') {
+        <h2>Связать контур</h2><p>Выберите границу базовой фигуры.</p>
+      } @else if (store.tool()==='template') {
+        <h2>Шаблон</h2><p>Нажмите на холст, чтобы разместить шаблон.</p>
+      } @else {
+        @if (store.shape(); as shape) {
+          <h2>{{shape.type==='rectangle' ? 'Прямоугольник' : shape.type==='circle' ? 'Круг' : 'Отрезок'}}</h2>
+          @if (!shape.template && !shape.source_id && shape.type!=='line') {
+            <label>{{shape.type==='circle' ? 'Диаметр, см' : 'Ширина, см'}}
+              <input type="number" min="0" step="any" [value]="size('width')" (change)="updateSize('width',$event)">
+            </label>
+            @if (shape.type==='rectangle') {
+              <label>Высота, см
+                <input type="number" min="0" step="any" [value]="size('height')" (change)="updateSize('height',$event)">
+              </label>
+            }
+          }
+          @if (shape.template) { <p>Размер шаблона фиксирован.</p> }
+          @if (shape.source_id) {
+            <label>Отступ, мм
+              <input type="number" min="0" step="any" [value]="offset()" (change)="updateNumber('offset',$event)">
+            </label>
+            <label>Направление
+              <select [value]="outward() ? 'outside' : 'inside'" (change)="updateSide($event)">
+                <option value="inside">Внутрь</option><option value="outside">Наружу</option>
+              </select>
+            </label>
+          }
+          <div class="measurement"><span>Длина контура</span><strong>{{length()}}</strong></div>
+        } @else {
+          <h2>{{store.tool()==='cursor' ? 'Нет выделения' : 'Новая фигура'}}</h2>
+          <p>{{store.tool()==='cursor' ? 'Выберите фигуру на холсте.' : 'Нарисуйте фигуру на холсте.'}}</p>
+        }
+        <label>Толщина линии
+          <input type="number" min="0" step="any" [value]="thickness()" (change)="updateNumber('thickness',$event)">
+        </label>
+        @if (!store.shape()?.source_id) {
+          <label>Поворот, °
+            <input type="number" step="any" [value]="angle()" (change)="updateNumber('angle',$event)">
+          </label>
+          @if (store.shape()?.type!=='line') {
+            <label>Положение линии
+              <select [value]="direction()" (change)="updateDirection($event)">
+                <option value="inside">Внутрь</option><option value="outside">Наружу</option><option value="center">По центру</option>
+              </select>
+            </label>
+          }
+        }
+        <label>Цвет
+          <input type="color" [value]="color()" (change)="updateColor($event)">
+        </label>
+      }
+      @if (store.message()) { <p role="status">{{store.message()}}</p> }
+      @if (store.invalid().size) { <p class="warning">Не помещается контуров: {{store.invalid().size}}</p> }
+    </aside>
+  </div>
+  }
+  @if (error()) {
+    <div class="error" role="alert">{{error()}} <button aria-label="Закрыть сообщение" (click)="error.set('')">×</button></div>
+  }
+  @if (dialog(); as kind) {
+    <div class="overlay" (click)="dialog.set(null)">
+      <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" (click)="$event.stopPropagation()">
+        @if (kind==='templates') {
+          <h2 id="dialog-title">Шаблоны</h2>
+          @for (item of templates; track item[0]) {
+            <button class="template-option" (click)="chooseTemplate(item[0])">
+              <span>{{item[1].label}}</span><small>{{item[1].width*10}} × {{item[1].height*10}} мм</small>
+            </button>
+          }
+        } @else {
+          <h2 id="dialog-title">{{kind==='new' ? 'Новый проект' : 'Размер холста'}}</h2>
+          <form (submit)="$event.preventDefault(); applyDimensions()">
+            <label>Ширина, см <input type="number" min="0.000001" step="any" required
+              [value]="dialogWidth" (input)="dialogWidth=number($event)"></label>
+            <label>Высота, см <input type="number" min="0.000001" step="any" required
+              [value]="dialogHeight" (input)="dialogHeight=number($event)"></label>
+            <button class="primary" type="submit">Применить</button>
+          </form>
+        }
+        <button class="wide" (click)="dialog.set(null)">Закрыть</button>
+      </section>
+    </div>
+  }
+</div>

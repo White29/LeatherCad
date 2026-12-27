@@ -6,6 +6,15 @@ recent_projects.json
 # Current portable build: allow only application and compact runtime files.
 /LeatherCad-portable/*
 !/LeatherCad-portable/LeatherCAD.exe
+!/LeatherCad-portable/*.dll
+!/LeatherCad-portable/*.pak
+!/LeatherCad-portable/*.bin
+!/LeatherCad-portable/*.dat
+!/LeatherCad-portable/*.json
+!/LeatherCad-portable/*.txt
+!/LeatherCad-portable/*.html
+!/LeatherCad-portable/locales/
+!/LeatherCad-portable/resources/
 !/LeatherCad-portable/LeatherCad.ico
 !/LeatherCad-portable/main.py
 !/LeatherCad-portable/README.md
@@ -43,3 +52,12 @@ __pycache__/
 build/
 dist/
 release/
+
+# Angular and local IDE files
+node_modules/
+.angular/
+.npm-cache/
+.electron-cache/
+.contract-build/
+out-tsc/
+.idea/

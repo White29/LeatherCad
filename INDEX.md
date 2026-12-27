@@ -2,6 +2,26 @@
 
 [Карта проекта](КАРТА_ПРОЕКТА.md) · [Руководство пользователя](README.md)
 
+## Angular и Electron
+
+| Раздел | Где искать |
+|---|---|
+| Главный экран, кнопки и список проектов | [app.component.html:4](frontend/src/app/app.component.html#L4) |
+| Оформление главного экрана и настроек | [styles.css:59](frontend/src/styles.css#L59) |
+| Возврат на главный экран | [goHome](frontend/src/app/app.component.ts#L54) |
+| Загрузка и открытие недавнего проекта | [loadRecents](frontend/src/app/app.component.ts#L49), [openRecent](frontend/src/app/app.component.ts#L68) |
+| Создание, открытие и сохранение | [applyDimensions](frontend/src/app/app.component.ts#L102), [requestOpen](frontend/src/app/app.component.ts#L121), [save](frontend/src/app/app.component.ts#L157) |
+| Хранение недавних путей | [loadRecent](frontend/desktop/main.cjs#L22), [rememberProject](frontend/desktop/main.cjs#L34) |
+| Системные диалоги и IPC | [registerFileCommands](frontend/desktop/main.cjs#L52), [preload.cjs](frontend/desktop/preload.cjs), [desktop-bridge.ts](frontend/src/app/desktop-bridge.ts) |
+| Развёрнутое окно при запуске | [createWindow](frontend/desktop/main.cjs#L97) |
+| Состояние редактора | [editor-store.ts](frontend/src/app/editor-store.ts) |
+| Холст, масштаб и линейки | [cad-canvas.ts](frontend/src/app/cad-canvas.ts), [cad-viewport.ts](frontend/src/app/cad-viewport.ts) |
+| Геометрия и формат проекта | [geometry.ts](frontend/src/app/geometry.ts), [document-codec.ts](frontend/src/app/document-codec.ts) |
+| Проверки контрактов | [frontend/contracts](frontend/contracts/) |
+| Сборка portable | [build_portable_web.ps1](build_portable_web.ps1), [build_portable.py](build_portable.py) |
+
+## Исходная версия Python и Tkinter
+
 ## Навигация по коду
 
 | Раздел | Где искать |
