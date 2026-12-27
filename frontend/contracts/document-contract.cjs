@@ -19,6 +19,14 @@ test('places rectangle and circle strokes inside by default, keeps lines centere
   assert.deepEqual(strokePlacement({...shape, direction: 'inside'}, 20), {inset: 3, width: 6});
 });
 
+test('new ordinary shapes are black by default, templates and saved colors remain unchanged',()=>{
+  for(const type of ['rectangle','circle','line','polygon','polyline'])
+    assert.equal(newShape(type,[0,0,10,6]).color,'#000000');
+  for(const kind of ['card','passport','banknote'])
+    assert.equal(templateShape(kind,0,0).color,TEMPLATES[kind].color);
+  const old=decodeDocument(fixture);
+  assert.deepEqual(decodeDocument(encodeDocument(old)).objects.map(s=>s.color),old.objects.map(s=>s.color));
+});
 test('reads and writes the LeatherCad version 1 contract', () => {
   const doc = decodeDocument(fixture);
   assert.equal(doc.objects[2].template, 'card');

@@ -97,7 +97,7 @@
       } @else if (store.tool()==='fillet') {
         <h2>Скругление</h2>
         <label>Радиус, мм
-          <input type="number" min="0" step="any" [value]="displayMillimetres(store.radius)" (change)="updateNumber('radius',$event)">
+          <input type="number" min="0" step="any" [value]="displayMillimetres(store.radius)" (input)="updateNumber('radius',$event)">
         </label>
         <p>Нажмите на угол прямоугольника или многоугольника. Повторный клик убирает скругление.</p>
       } @else if (store.tool()==='contour') {

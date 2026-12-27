@@ -73,8 +73,9 @@ export function templateDimensionsMm(kind: TemplateKind): string {
 export function newDocument(width: number, height: number): CadDocument {
   return {format: 'LeatherCad', version: 1, width_cm: width, height_cm: height, objects: []};
 }
+export const DEFAULT_SHAPE_COLOR='#000000';
 export function newShape(type: ShapeType, coords: Bounds): Shape {
-  return {type, coords, color: '#808080', thickness: 2, direction: type==='rectangle'||type==='circle' ? 'inside' : 'center', angle: 0};
+  return {type, coords, color: DEFAULT_SHAPE_COLOR, thickness: 2, direction: type==='rectangle'||type==='circle' ? 'inside' : 'center', angle: 0};
 }
 export function templateShape(kind: TemplateKind, x: number, y: number): Shape {
   const t = TEMPLATES[kind];

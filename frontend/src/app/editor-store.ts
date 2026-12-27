@@ -1,5 +1,5 @@
 import {Injectable, signal, computed} from '@angular/core';
-import {Bounds, CadDocument, Guide, GuideLayer, GuideStyle, GUIDE_STYLES, guideAppearance, Shape, ShapeType, TemplateKind, newDocument, newShape, templateShape, positive} from './document';
+import {Bounds, CadDocument, Guide, GuideLayer, GuideStyle, GUIDE_STYLES, guideAppearance, DEFAULT_SHAPE_COLOR, Shape, ShapeType, TemplateKind, newDocument, newShape, templateShape, positive} from './document';
 import {Point, bounds, center, corners, rectangleAsPolygon, lineEnds, rotate, fitRadii, boundaryDistance, offsetShape, updateContours} from './geometry';
 import {decodeDocument} from './document-codec';
 import {marqueeLayerIds} from './marquee';
@@ -47,8 +47,8 @@ export class EditorStore {
   readonly gridVisible=signal(true);
   readonly canUndo=signal(false);
   readonly dirty=signal(false);
-  style: Pick<Shape,'color'|'thickness'|'direction'|'angle'>={color:'#808080',thickness:2,direction:'inside',angle:0};
-  radius=0.5;
+  style: Pick<Shape,'color'|'thickness'|'direction'|'angle'>={color:DEFAULT_SHAPE_COLOR,thickness:2,direction:'inside',angle:0};
+  radius=1; // 10 mm in the centimetre model.
   offset=3;
   outward=false;
   private history: CadDocument[]=[];
@@ -315,6 +315,7 @@ export class EditorStore {
       if (!source) return;
       try {
         const contour=offsetShape(source,this.offset,this.outward,this.style.thickness);
+        contour.color=this.style.color;
         const before=structuredClone(doc);
         contour.source_id=this.identify(source);
         contour.shape_id=crypto.randomUUID();
