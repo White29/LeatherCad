@@ -6,25 +6,30 @@
 
 | Раздел | Где искать |
 |---|---|
-| Темы, шаблоны, пути данных | [main.py:10](main.py#L10) |
-| Создание шаблонов | [make_template](main.py#L28) |
-| Радиусы и граница прямоугольника | [fit_corner_radii](main.py#L40), [rounded_rectangle_path](main.py#L48) |
-| Смещение и длина контура | [offset_shape](main.py#L67), [contour_length_cm](main.py#L107) |
-| Состояние приложения | [App.__init__](main.py#L127) |
-| История и отмена | [snapshot](main.py#L180), [record_undo](main.py#L192), [undo](main.py#L214) |
-| Окно и тема | [toggle_fullscreen](main.py#L242), [set_theme](main.py#L310) |
-| Интерфейс и инструменты | [render](main.py#L332), [select_tool](main.py#L455) |
-| Свойства выбранной фигуры | [show_properties](main.py#L485), [live_property_changed](main.py#L752) |
-| Связь существующего контура | [start_existing_link](main.py#L661), [link_existing_contour](main.py#L669) |
-| Масштаб и координаты | [mouse_wheel](main.py#L829), [to_model](main.py#L841) |
-| Ручки и изменение размеров | [shape_handles](main.py#L860), [resize_drag](main.py#L894) |
-| Скругление углов | [fillet_corner](main.py#L940) |
-| Создание и пересчёт контуров | [create_contour](main.py#L1013), [recalculate_contours](main.py#L1042) |
-| Статистика и отрисовка | [update_stats](main.py#L1075), [draw_canvas](main.py#L1088) |
-| Выбор и события мыши | [hit_object](main.py#L1170), [pointer_down](main.py#L1226), [pointer_move](main.py#L1267), [pointer_up](main.py#L1291) |
-| Удаление и размер холста | [delete_selected](main.py#L1308), [ask_dimensions](main.py#L1325) |
-| Создание, сохранение, открытие | [new](main.py#L1367), [save](main.py#L1385), [open_file](main.py#L1400) |
-| Точка входа Python | [main.py:1482](main.py#L1482) |
-| Запуск EXE | [Portable](launcher.cs), [один файл](single_file_launcher.cs) |
+| Темы, шаблоны, плотность и пути данных | [main.py:10](main.py#L10) |
+| Создание шаблонов | [make_template](main.py#L30) |
+| Радиусы и граница прямоугольника | [fit_corner_radii](main.py#L42), [rounded_rectangle_path](main.py#L50) |
+| Смещение и длина контура | [offset_shape](main.py#L69), [contour_length_cm](main.py#L109) |
+| Состояние приложения | [App.__init__](main.py#L129) |
+| Модель слоёв и создание объектов | [normalize_layers](main.py#L205), [add_shape](main.py#L220), [shape_visible](main.py#L227) |
+| Проверки блокировки и связей | [layer_editable](main.py#L231), [has_locked_dependents](main.py#L234), [geometry_editable](main.py#L253) |
+| История и отмена | [undo_shortcut](main.py#L194), [snapshot](main.py#L264), [record_undo](main.py#L276), [undo](main.py#L298) |
+| Окно и тема | [toggle_fullscreen](main.py#L323), [set_theme](main.py#L391) |
+| Интерфейс и инструменты | [render](main.py#L413), [select_tool](main.py#L737) |
+| Обновление интерфейса без пересоздания полотна | [refresh_editor](main.py#L693), [update_properties_scroll](main.py#L705) |
+| Правая панель слоёв | [build_layers_panel](main.py#L549), [refresh_layers](main.py#L588), [select_layer](main.py#L664), [toggle_layer](main.py#L675) |
+| Свойства выбранной фигуры | [show_properties](main.py#L767), [live_property_changed](main.py#L1050) |
+| Связь существующего контура | [start_existing_link](main.py#L959), [link_existing_contour](main.py#L967) |
+| Масштаб и координаты | [canvas_geometry](main.py#L748), [mouse_wheel](main.py#L1129), [to_model](main.py#L1141) |
+| Ручки и изменение размеров | [shape_handles](main.py#L1160), [resize_drag](main.py#L1195) |
+| Скругление углов | [fillet_corner](main.py#L1241) |
+| Создание и пересчёт контуров | [create_contour](main.py#L1314), [recalculate_contours](main.py#L1342) |
+| Статистика и отрисовка | [update_stats](main.py#L1375), [draw_canvas](main.py#L1388) |
+| Выбор и события мыши | [hit_object](main.py#L1462), [pointer_down](main.py#L1518), [pointer_move](main.py#L1558), [pointer_up](main.py#L1583) |
+| Удаление и размер холста | [delete_selected](main.py#L1600), [ask_dimensions](main.py#L1618) |
+| Создание, сохранение, открытие | [new](main.py#L1660), [save](main.py#L1678), [open_file](main.py#L1694) |
+| Точка входа Python | [main.py:1789](main.py#L1789) |
+| Сборка компактного portable ZIP | [include_runtime_file](build_portable.py#L22), [stdlib_zip](build_portable.py#L44), [smoke_test](build_portable.py#L61), [build](build_portable.py#L141) |
+| Запуск EXE | [Portable](launcher.cs), [один файл (legacy)](single_file_launcher.cs) |
 
-Ссылки на строки ведут к текущему расположению кода; при изменении файла ориентируйтесь также на имена функций.
+Ссылки на строки ведут к текущему расположению кода; при изменении файла ориентируйтесь также на имена функций. Перед началом работы прочитайте карту проекта и индекс, после изменения кода обновите описание поведения, новые функции и номера строк здесь.
