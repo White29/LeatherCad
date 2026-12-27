@@ -256,7 +256,7 @@ export class EditorStore {
     const doc=this.document(), index=this.selected();
     if (!doc || index===null) {Object.assign(this.style,change); return;}
     const s=doc.objects[index];
-    if (!s || s.layer_hidden || s.layer_locked) return;
+    if (!s || s.template || s.layer_hidden || s.layer_locked) return;
     if (('coords' in change || 'angle' in change || 'radii_cm' in change || 'offset_mm' in change ||
       'offset_outward' in change) && !this.canEdit(s)) return;
     const before=structuredClone(doc);

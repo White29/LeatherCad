@@ -72,6 +72,7 @@
 
   <section class="parameter-bar" aria-label="Параметры">
       <span class="parameter-title">Параметры</span>
+      @if (store.tool()!=='cursor' || store.shape()) {
       @if (store.tool()==='pan') {
         <h2>Панорама</h2>
         <p>Потяните холст для перемещения. Колесо меняет масштаб вокруг указателя.</p>
@@ -96,6 +97,8 @@
         <h2>Связать контур</h2><p>Выберите границу базовой фигуры.</p>
       } @else if (store.tool()==='template') {
         <h2>Шаблон</h2><p>Нажмите на холст, чтобы разместить шаблон.</p>
+      } @else if (store.shape()?.template) {
+        <h2>{{layerLabel(store.shape()!)}}</h2>
       } @else {
         @if (store.shape(); as shape) {
           <h2>{{shape.type==='rectangle' ? 'Прямоугольник' : shape.type==='circle' ? 'Круг' : 'Отрезок'}}</h2>
@@ -109,7 +112,6 @@
               </label>
             }
           }
-          @if (shape.template) { <p>Размер шаблона фиксирован.</p> }
           @if (shape.source_id) {
             <label>Отступ, мм
               <input type="number" min="0" step="any" [value]="offset()" (change)="updateNumber('offset',$event)">
@@ -146,6 +148,7 @@
       }
       @if (store.message()) { <p role="status">{{store.message()}}</p> }
       @if (store.invalid().size) { <p class="warning">Не помещается контуров: {{store.invalid().size}}</p> }
+      }
   </section>
 
   <div class="workarea">

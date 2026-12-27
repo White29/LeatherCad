@@ -172,8 +172,19 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
         }
       }
     };
-    path(stroke.inset);
-    if (s.template) {ctx.fillStyle=s.color; ctx.fill();}
+    path(s.template ? 0 : stroke.inset);
+    if (s.template) {
+      ctx.fillStyle=s.color; ctx.fill();
+      if (selected) {
+        ctx.fillStyle=selectionColour;
+        const radius=3/this.viewport.scale, gap=5/this.viewport.scale;
+        for (const [x,y] of [[l-gap,t-gap],[r+gap,t-gap],[r+gap,b+gap],[l-gap,b+gap]]) {
+          ctx.beginPath(); ctx.arc(x,y,radius,0,Math.PI*2); ctx.fill();
+        }
+      }
+      ctx.restore();
+      return;
+    }
     if (stroke.width>0) {
       ctx.strokeStyle=s.color; ctx.lineWidth=stroke.width; ctx.stroke();
     }
