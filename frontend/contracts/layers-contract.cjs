@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {normalizeLayers, geometryEditable} = require('../.contract-build/layers.js');
+const {normalizeLayers, geometryEditable, layerLabel, validLayerName} = require('../.contract-build/layers.js');
 const {decodeDocument, encodeDocument} = require('../.contract-build/document-codec.js');
 const {newShape, newDocument} = require('../.contract-build/document.js');
 
@@ -22,4 +22,14 @@ test('locked descendants protect source geometry', () => {
   assert.equal(geometryEditable(source,[source,child]), false);
   assert.equal(geometryEditable(child,[source,child]), false);
   assert.equal(geometryEditable(source,[source,{...child,layer_locked:false}]), true);
+});
+
+test('layer names survive document round trips and reject invalid names', () => {
+  const shape = {...newShape('rectangle',[0,0,10,10]), layer_id:1, layer_name:'Клапан'};
+  const doc = {...newDocument(20,20), objects:[shape]};
+  assert.equal(layerLabel(decodeDocument(encodeDocument(doc)).objects[0]), 'Клапан');
+  assert.equal(layerLabel({...shape, layer_name:undefined}), 'Прямоугольник');
+  assert.equal(validLayerName('  Клапан'), false);
+  assert.equal(validLayerName('x'.repeat(81)), false);
+  assert.throws(() => decodeDocument(JSON.stringify({...doc, objects:[{...shape, layer_name:42}]})));
 });

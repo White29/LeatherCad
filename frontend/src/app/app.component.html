@@ -142,9 +142,17 @@
             </label>
           }
         }
-        <label>Цвет
-          <input type="color" [value]="color()" (change)="updateColor($event)">
-        </label>
+        @if (store.shape(); as coloredShape) {
+          <div class="color-control">
+            <label>Цвет
+              <input type="color" [value]="color()" [disabled]="!!coloredShape.layer_locked"
+                (input)="updateColor($event)" (change)="finishColor($event)" (blur)="finishColor($event)">
+            </label>
+            <input class="hex-color" type="text" aria-label="Цвет HEX" maxlength="7" spellcheck="false"
+              [value]="color()" [disabled]="!!coloredShape.layer_locked"
+              (input)="updateColor($event)" (blur)="finishColor($event)">
+          </div>
+        }
       }
       @if (store.message()) { <p role="status">{{store.message()}}</p> }
       @if (store.invalid().size) { <p class="warning">Не помещается контуров: {{store.invalid().size}}</p> }
@@ -190,8 +198,14 @@
           <div class="layers-list">
             @for (shape of doc.objects; track shape.layer_id; let i=$index) {
               <div class="layer-row" [class.layer-selected]="store.selected()===i" [class.layer-hidden]="shape.layer_hidden">
-                <button class="layer-name" [disabled]="shape.layer_hidden" (click)="store.selectLayer(i)"
-                  [attr.aria-pressed]="store.selected()===i">{{shape.layer_id}}. {{layerLabel(shape)}}</button>
+                @if (renamingLayer()===shape.layer_id) {
+                  <input #layerNameInput class="layer-name-input" aria-label="Имя слоя" maxlength="80"
+                    [value]="layerNameDraft" (input)="layerNameDraft=$any($event.target).value"
+                    (keydown)="layerNameKey($event)" (blur)="finishLayerRename()">
+                } @else {
+                  <button class="layer-name" title="Двойной клик или F2 для переименования" (click)="store.selectLayer(i)"
+                    (dblclick)="beginLayerRename(shape)" [attr.aria-pressed]="store.selected()===i">{{shape.layer_id}}. {{layerLabel(shape)}}</button>
+                }
                 <button class="layer-flag" title="Показать или скрыть слой" [attr.aria-label]="'Видимость слоя '+shape.layer_id"
                   [attr.aria-pressed]="!shape.layer_hidden" (click)="store.toggleLayer(i,'layer_hidden')"><lc-icon name="visible"/></button>
                 <button class="layer-flag" title="Заблокировать или разблокировать слой" [attr.aria-label]="'Блокировка слоя '+shape.layer_id"

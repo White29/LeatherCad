@@ -1,4 +1,5 @@
 import {Bounds, CadDocument, Direction, Shape, ShapeType, TemplateKind, templateShape} from './document';
+import {validLayerName} from './layers';
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Ожидался объект');
@@ -32,7 +33,7 @@ export function decodeDocument(text: string): CadDocument {
   const objects=raw['objects'].map((entry: unknown): Shape=>{
     const obj=record(entry);
     checkFields(obj,['type','coords','color','thickness','direction','angle','radii_cm','template',
-      'shape_id','source_id','offset_mm','offset_outward','layer_id','layer_hidden','layer_locked']);
+      'shape_id','source_id','offset_mm','offset_outward','layer_id','layer_name','layer_hidden','layer_locked']);
     const type=oneOf<ShapeType>(obj['type'],['rectangle','circle','line']);
     const c=obj['coords'];
     if (!Array.isArray(c) || c.length!==4) throw new Error('Некорректные координаты');
@@ -46,6 +47,12 @@ export function decodeDocument(text: string): CadDocument {
       const id=number(obj['layer_id'],1,Number.MAX_SAFE_INTEGER);
       if (!Number.isSafeInteger(id)) throw new Error('Некорректный номер слоя');
       shape.layer_id=id;
+    }
+    if (obj['layer_name'] !== undefined) {
+      if (typeof obj['layer_name'] !== 'string' || !validLayerName(obj['layer_name'])) {
+        throw new Error('Некорректное имя слоя');
+      }
+      shape.layer_name=obj['layer_name'];
     }
     for (const key of ['layer_hidden','layer_locked'] as const) {
       if (obj[key] === undefined) continue;

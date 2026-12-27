@@ -4,6 +4,7 @@ export type TemplateKind = 'card' | 'passport' | 'banknote';
 export type Bounds = [number, number, number, number];
 export interface Shape {
   layer_id?: number;
+  layer_name?: string;
   layer_hidden?: boolean;
   layer_locked?: boolean;
   type: ShapeType;

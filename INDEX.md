@@ -22,7 +22,9 @@
 | Переключатель сетки | [панель](frontend/src/app/app.component.html#L70), [отрисовка сетки](frontend/src/app/canvas-rulers.ts#L57), [настройки](frontend/src/app/app.component.ts#L35) |
 | Геометрия и формат проекта | [geometry.ts](frontend/src/app/geometry.ts), [document-codec.ts](frontend/src/app/document-codec.ts) |
 | Положение обводки | `strokePlacement` в [geometry.ts](frontend/src/app/geometry.ts), отрисовка в [cad-canvas.ts](frontend/src/app/cad-canvas.ts) |
+| Изменение цвета | [Поля цвета](frontend/src/app/app.component.html), [setSelectedColor](frontend/src/app/editor-store.ts) |
 | Слои и панели редактора | [layers.ts](frontend/src/app/layers.ts), [editor-store.ts](frontend/src/app/editor-store.ts), [app.component.html](frontend/src/app/app.component.html) |
+| Переименование слоёв | [renameLayer](frontend/src/app/editor-store.ts), [поля панели](frontend/src/app/app.component.html), [формат проекта](frontend/src/app/document-codec.ts) |
 | Проверки контрактов | [frontend/contracts](frontend/contracts/) |
 | Сборка portable | [build_portable_web.ps1](build_portable_web.ps1), [build_portable.py](build_portable.py) |
 | Проверка среды portable | [portable-runtime.cjs](frontend/portable-runtime.cjs), [portable-runtime.json](portable-runtime.json) |

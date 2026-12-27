@@ -2,7 +2,7 @@ import {Injectable, signal, computed} from '@angular/core';
 import {Bounds, CadDocument, Shape, ShapeType, TemplateKind, newDocument, newShape, templateShape, positive} from './document';
 import {Point, bounds, center, corners, lineEnds, rotate, fitRadii, boundaryDistance, offsetShape, updateContours} from './geometry';
 import {decodeDocument} from './document-codec';
-import {normalizeLayers, geometryEditable} from './layers';
+import {normalizeLayers, geometryEditable, validLayerName} from './layers';
 
 export type Tool = 'cursor' | 'pan' | ShapeType | 'fillet' | 'contour' | 'template' | 'link';
 type Gesture = {kind: 'draw' | 'move' | 'resize'; start: Point; original: Shape; before: CadDocument; handle?: number};
@@ -33,6 +33,7 @@ export class EditorStore {
   offset=3;
   outward=false;
   private history: CadDocument[]=[];
+  private colorBefore: CadDocument | null=null;
   private gesture: Gesture | null=null;
   private linkTarget: number | null=null;
 
@@ -44,6 +45,7 @@ export class EditorStore {
     this.replace(decodeDocument(text),name);
   }
   private replace(doc: CadDocument, name: string): void {
+    this.colorBefore=null;
     doc.objects=normalizeLayers(doc.objects);
     this.history=[];
     this.gesture=null;
@@ -70,6 +72,7 @@ export class EditorStore {
     this.dirty.set(true);
   }
   undo(): void {
+    this.finishColorEdit();
     if (this.gesture) {
       this.publish(this.gesture.before);
       this.gesture=null;
@@ -85,6 +88,7 @@ export class EditorStore {
     this.dirty.set(true);
   }
   chooseTool(tool: Tool): void {
+    this.finishColorEdit();
     this.endGesture();
     this.tool.set(tool);
     this.selected.set(null);
@@ -92,6 +96,7 @@ export class EditorStore {
     this.linkTarget=null;
   }
   beginLink(): void {
+    this.finishColorEdit();
     const index=this.selected();
     if (index===null || !this.canLink()) return;
     this.linkTarget=index;
@@ -122,6 +127,7 @@ export class EditorStore {
     return shape.shape_id ??= crypto.randomUUID();
   }
   pointerDown(p: Point, tolerance: number): void {
+    this.finishColorEdit();
     const doc=this.document();
     if (!doc) return;
     const tool=this.tool();
@@ -253,6 +259,7 @@ export class EditorStore {
     this.commit(before);
   }
   edit(change: Partial<Shape>): void {
+    this.finishColorEdit();
     const doc=this.document(), index=this.selected();
     if (!doc || index===null) {Object.assign(this.style,change); return;}
     const s=doc.objects[index];
@@ -262,6 +269,21 @@ export class EditorStore {
     const before=structuredClone(doc);
     Object.assign(s,change);
     this.publish(doc); this.commit(before);
+  }
+  setSelectedColor(color: string): void {
+    const doc=this.document(), index=this.selected();
+    const shape=index===null ? null : doc?.objects[index];
+    if (!doc || !shape || shape.template || shape.layer_hidden || shape.layer_locked ||
+        !/^#[0-9a-f]{6}$/i.test(color) || shape.color.toLowerCase()===color.toLowerCase()) return;
+    this.colorBefore ??= structuredClone(doc);
+    shape.color=color.toLowerCase();
+    this.publish(doc);
+    this.dirty.set(true);
+  }
+  finishColorEdit(): void {
+    const before=this.colorBefore;
+    this.colorBefore=null;
+    if (before) this.commit(before);
   }
   setSize(width: number,height: number): void {
     const shape=this.shape();
@@ -275,6 +297,7 @@ export class EditorStore {
     this.template.set(kind);
   }
   resize(width: number,height: number): void {
+    this.finishColorEdit();
     const doc=this.document();
     if (!doc || !positive(width) || !positive(height)) throw new Error('Некорректный размер холста');
     const before=structuredClone(doc);
@@ -282,6 +305,7 @@ export class EditorStore {
     this.publish(doc); this.commit(before);
   }
   deleteSelected(): void {
+    this.finishColorEdit();
     const doc=this.document(), index=this.selected();
     if (!doc || index===null) return;
     const before=structuredClone(doc);
@@ -311,7 +335,18 @@ export class EditorStore {
     this.chooseTool('cursor');
     this.selected.set(index);
   }
+  renameLayer(id: number, name: string): void {
+    this.finishColorEdit();
+    const doc=this.document(), shape=doc?.objects.find(s=>s.layer_id===id);
+    const trimmed=name.trim();
+    if (!doc || !shape || (trimmed && !validLayerName(trimmed)) || (shape.layer_name ?? '')===trimmed) return;
+    const before=structuredClone(doc);
+    if (trimmed) shape.layer_name=trimmed;
+    else delete shape.layer_name;
+    this.publish(doc); this.commit(before);
+  }
   toggleLayer(index: number, flag: 'layer_hidden' | 'layer_locked'): void {
+    this.finishColorEdit();
     const doc=this.document(), shape=doc?.objects[index];
     if (!doc || !shape) return;
     const before=structuredClone(doc);

@@ -25,7 +25,12 @@ export function geometryEditable(shape: Shape, shapes: Shape[]): boolean {
 }
 
 export function layerLabel(shape: Shape): string {
+  if (shape.layer_name) return shape.layer_name;
   if (shape.template) return TEMPLATES[shape.template].label;
   if (shape.source_id) return 'Контур';
   return {rectangle:'Прямоугольник',circle:'Круг',line:'Отрезок'}[shape.type];
+}
+
+export function validLayerName(name: string): boolean {
+  return name.length > 0 && name.length <= 80 && name === name.trim() && !/[\x00-\x1f\x7f]/.test(name);
 }

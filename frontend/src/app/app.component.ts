@@ -1,4 +1,4 @@
-import {Component, HostListener, ViewChild, effect, inject, signal} from '@angular/core';
+import {Component, ElementRef, HostListener, ViewChild, effect, inject, signal} from '@angular/core';
 import {CadCanvas} from './cad-canvas';
 import {EditorStore} from './editor-store';
 import {EditorIcon} from './editor-icon';
@@ -31,9 +31,14 @@ export class AppComponent {
   readonly error=signal('');
   readonly closePrompt=signal(false);
   readonly closingSave=signal(false);
+  readonly renamingLayer=signal<number | null>(null);
+  layerNameDraft='';
   dialogWidth=100;
   dialogHeight=70;
   @ViewChild(CadCanvas) private canvas?: CadCanvas;
+  @ViewChild('layerNameInput') set layerNameInput(input: ElementRef<HTMLInputElement> | undefined) {
+    if (input) queueMicrotask(()=>{input.nativeElement.focus(); input.nativeElement.select();});
+  }
 
   constructor() {
     window.leatherCadDesktop?.onCloseRequest(()=>{
@@ -106,6 +111,10 @@ export class AppComponent {
     if (this.home()) return;
     if (event.ctrlKey && event.key.toLowerCase()==='s') {event.preventDefault(); this.save();}
     if ((event.target as HTMLElement)?.matches('input, select, textarea')) return;
+    if (event.key==='F2' && this.store.shape()) {
+      event.preventDefault();
+      this.beginLayerRename(this.store.shape()!);
+    }
     if (event.ctrlKey && event.key.toLowerCase()==='z') {event.preventDefault(); this.store.undo();}
     if (event.key==='Delete') this.store.deleteSelected();
   }
@@ -172,6 +181,8 @@ export class AppComponent {
     } finally {input.value='';}
   }
   async save(saveAs=false): Promise<void> {
+    this.finishLayerRename();
+    this.store.finishColorEdit();
     const doc=this.store.document();
     if (!doc) return;
     let text: string;
@@ -201,6 +212,24 @@ export class AppComponent {
     link.href=url; link.download=this.store.filename(); link.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
     this.store.dirty.set(false);
+  }
+  beginLayerRename(shape: Shape): void {
+    if (shape.layer_id===undefined) return;
+    this.finishLayerRename();
+    this.layerNameDraft=layerLabel(shape);
+    this.renamingLayer.set(shape.layer_id);
+  }
+  finishLayerRename(cancel=false): void {
+    const id=this.renamingLayer();
+    if (id===null) return;
+    this.renamingLayer.set(null);
+    if (!cancel) this.store.renameLayer(id,this.layerNameDraft);
+  }
+  layerNameKey(event: KeyboardEvent): void {
+    if (event.key!=='Enter' && event.key!=='Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.finishLayerRename(event.key==='Escape');
   }
   async saveAndClose(): Promise<void> {
     if (this.closingSave()) return;
@@ -255,9 +284,14 @@ export class AppComponent {
     this.store.edit({direction});
   }
   updateColor(event: Event): void {
-    const color=(event.target as HTMLInputElement).value;
-    if (!/^#[0-9a-f]{6}$/i.test(color)) return;
-    this.store.edit({color});
+    const value=(event.target as HTMLInputElement).value.trim();
+    const match=/^#?([0-9a-f]{6})$/i.exec(value);
+    if (match) this.store.setSelectedColor('#'+match[1]);
+  }
+  finishColor(event: Event): void {
+    this.store.finishColorEdit();
+    const input=event.target as HTMLInputElement;
+    input.value=this.color();
   }
   updateSide(event: Event): void {
     const outward=(event.target as HTMLSelectElement).value==='outside';

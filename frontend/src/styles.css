@@ -277,6 +277,8 @@ input[type=color] { padding: 3px 5px; cursor: pointer; }
 .parameter-bar input { width: 75px; }
 .parameter-bar select { width: 100px; }
 .parameter-bar input[type=color] { width: 34px; }
+.color-control { display: flex; flex: none; align-items: center; gap: 5px; }
+.parameter-bar .hex-color { width: 75px; font-variant-numeric: tabular-nums; }
 .parameter-bar p { flex: none; margin: 0; font-size: 12px; }
 .parameter-bar .measurement { flex: none; margin: 0; padding: 3px 8px; border-block: 0; border-inline-start: 1px solid var(--rule); white-space: nowrap; }
 .layers-panel { flex: none; width: clamp(196px, 17vw, 232px); min-height: 0; overflow: auto; border-left: 1px solid var(--rule); }
@@ -289,6 +291,7 @@ input[type=color] { padding: 3px 5px; cursor: pointer; }
 .layer-row.layer-selected { background: var(--active-bg); }
 .layer-name, .layer-flag { border-color: transparent; background: transparent; }
 .layer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; padding: 5px 3px; }
+.layer-name-input { flex: 1; min-width: 0; height: 28px; padding: 3px; }
 .layer-flag { padding: 4px; --icon-size: 16px; }
 .layer-flag[aria-pressed=false] { color: var(--muted); opacity: .55; }
 .layer-flag[title="Показать или скрыть слой"][aria-pressed=true],
