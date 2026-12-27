@@ -1,0 +1,42 @@
+{
+  "name": "leathercad-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "prestart": "node sync-icon.cjs",
+    "prebuild": "node sync-icon.cjs",
+    "start": "ng serve --host 127.0.0.1",
+    "build": "ng build",
+    "contracts": "tsc --module commonjs --target es2022 --strict --skipLibCheck --outDir .contract-build src/app/document.ts src/app/document-codec.ts src/app/geometry.ts src/app/cad-viewport.ts src/app/layers.ts && node --test contracts/document-contract.cjs contracts/viewport-contract.cjs contracts/layers-contract.cjs",
+    "desktop": "npm run build && electron .",
+    "package": "npm run build && electron-builder"
+  },
+  "build": {
+    "appId": "org.leathercad.editor",
+    "productName": "LeatherCad",
+    "win": {"icon": "../LeatherCAD-app.ico"},
+    "extraResources": [{"from": "../LeatherCAD-app.ico", "to": "LeatherCad.ico"}],
+    "electronDist": "node_modules/electron/dist",
+    "directories": {"output": "release"},
+    "files": ["dist/leathercad/browser/**/*", "desktop/**/*", "package.json"]
+  },
+  "dependencies": {
+    "@angular/common": "^21.0.0",
+    "@angular/compiler": "^21.0.0",
+    "@angular/core": "^21.0.0",
+    "@angular/forms": "^21.0.0",
+    "@angular/platform-browser": "^21.0.0",
+    "rxjs": "^7.8.2",
+    "tslib": "^2.8.1"
+  },
+  "devDependencies": {
+    "@electron/fuses": "1.8.0",
+    "@angular/build": "^21.0.0",
+    "@angular/cli": "^21.0.0",
+    "@angular/compiler-cli": "^21.0.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "typescript": "~5.9.3"
+  }
+}

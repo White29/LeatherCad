@@ -2,6 +2,33 @@
 
 [Карта проекта](КАРТА_ПРОЕКТА.md) · [Руководство пользователя](README.md)
 
+## Angular и Electron
+
+| Раздел | Где искать |
+|---|---|
+| Главный экран, кнопки и список проектов | [app.component.html:4](frontend/src/app/app.component.html#L4) |
+| Оформление главного экрана и настроек | [styles.css:59](frontend/src/styles.css#L59) |
+| Возврат на главный экран | [goHome](frontend/src/app/app.component.ts#L54) |
+| Загрузка и открытие недавнего проекта | [loadRecents](frontend/src/app/app.component.ts#L49), [openRecent](frontend/src/app/app.component.ts#L68) |
+| Создание, открытие и сохранение | [applyDimensions](frontend/src/app/app.component.ts#L102), [requestOpen](frontend/src/app/app.component.ts#L121), [save](frontend/src/app/app.component.ts#L157) |
+| Хранение недавних путей | [loadRecent](frontend/desktop/main.cjs#L22), [rememberProject](frontend/desktop/main.cjs#L34) |
+| Системные диалоги и IPC | [registerFileCommands](frontend/desktop/main.cjs#L52), [preload.cjs](frontend/desktop/preload.cjs), [desktop-bridge.ts](frontend/src/app/desktop-bridge.ts) |
+| Развёрнутое окно при запуске | [createWindow](frontend/desktop/main.cjs#L97) |
+| Значок окна, EXE и favicon | [LeatherCAD-app.ico](LeatherCAD-app.ico), [синхронизация](frontend/sync-icon.cjs), [HTML](frontend/src/index.html), [настройки сборки](frontend/package.json), [окно Electron](frontend/desktop/main.cjs) |
+| Предупреждение при закрытии | [app.component.ts](frontend/src/app/app.component.ts), [app.component.html](frontend/src/app/app.component.html), [main.cjs](frontend/desktop/main.cjs) |
+| Состояние редактора | [editor-store.ts](frontend/src/app/editor-store.ts) |
+| Холст, масштаб и линейки | [cad-canvas.ts](frontend/src/app/cad-canvas.ts), [cad-viewport.ts](frontend/src/app/cad-viewport.ts) |
+| Заливка точек скругления | [отрисовка ручек](frontend/src/app/cad-canvas.ts#L143) |
+| Переключатель сетки | [панель](frontend/src/app/app.component.html#L70), [отрисовка сетки](frontend/src/app/canvas-rulers.ts#L57), [настройки](frontend/src/app/app.component.ts#L35) |
+| Геометрия и формат проекта | [geometry.ts](frontend/src/app/geometry.ts), [document-codec.ts](frontend/src/app/document-codec.ts) |
+| Положение обводки | `strokePlacement` в [geometry.ts](frontend/src/app/geometry.ts), отрисовка в [cad-canvas.ts](frontend/src/app/cad-canvas.ts) |
+| Слои и панели редактора | [layers.ts](frontend/src/app/layers.ts), [editor-store.ts](frontend/src/app/editor-store.ts), [app.component.html](frontend/src/app/app.component.html) |
+| Проверки контрактов | [frontend/contracts](frontend/contracts/) |
+| Сборка portable | [build_portable_web.ps1](build_portable_web.ps1), [build_portable.py](build_portable.py) |
+| Проверка среды portable | [portable-runtime.cjs](frontend/portable-runtime.cjs), [portable-runtime.json](portable-runtime.json) |
+
+## Исходная версия Python и Tkinter
+
 ## Навигация по коду
 
 | Раздел | Где искать |

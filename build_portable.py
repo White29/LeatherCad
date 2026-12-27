@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent
 PORTABLE = ROOT / "LeatherCad-portable"
 RELEASE = ROOT / "release"
 VERSION = "0.0.2"
-NAME = f"LeatherCad-v{VERSION}-portable-win64.zip"
+NAME = f"LeatherCad-v{VERSION}-legacy-tkinter-win64.zip"
 
 
 def include_runtime_file(relative):
@@ -201,25 +201,8 @@ def build(check=False):
             print(f"Extraction: {time.perf_counter()-started:.3f}s", flush=True)
         smoke_test(test_folder / "LeatherCad-portable")
         if not check:
-            for name, path in sources.items():
-                target = PORTABLE / name
-                if name == "LeatherCAD.exe":
-                    previous = next((f for f in PORTABLE.iterdir()
-                                     if f.name.casefold() == name.casefold()), None)
-                    if previous is not None and previous.name != name:
-                        # NTFS is case-insensitive. Move the old spelling aside
-                        # before creating the canonical executable name.
-                        backup = tmp / "previous-launcher.exe"
-                        previous.rename(backup)
-                        try:
-                            shutil.copyfile(path, target)
-                        except OSError:
-                            if target.exists():
-                                target.unlink()
-                            backup.rename(previous)
-                            raise
-                        continue
-                shutil.copyfile(path, target)
+            # The main portable folder now hosts Electron. Keep the legacy
+            # launcher and runtime in a separate archive.
             os.replace(archive, RELEASE / NAME)
             print(RELEASE / NAME)
         else:
@@ -229,5 +212,15 @@ def build(check=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
-    build(parser.parse_args().check)
+    parser.add_argument("--legacy-tkinter", action="store_true",
+                        help="Build the original Python interface")
+    args = parser.parse_args()
+    if args.legacy_tkinter:
+        build(args.check)
+    else:
+        command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                   "-File", str(ROOT / "build_portable_web.ps1")]
+        if args.check:
+            command.append("-Check")
+        subprocess.run(command, check=True)
 

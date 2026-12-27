@@ -1,5 +1,25 @@
 # LeatherCAD
 
+## Portable с интерфейсом Angular
+
+Запустите `LeatherCad-portable/LeatherCAD.exe`. Интерфейс и среда Electron находятся рядом с EXE. Для запуска на 64-битной Windows не нужны Node.js, Python или подключение к сети.
+
+Переносите папку `LeatherCad-portable` целиком. Старые файлы Python остаются в ней для совместимости с исходной версией.
+
+Для обновления portable-сборки из исходников на компьютере разработчика выполните из корня проекта
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_portable_web.ps1
+```
+
+Для сборки нужны установленные зависимости `frontend/`. Скрипт использует локальную среду Electron и копирует готовую сборку в portable-папку.
+
+Большой файл `LeatherCad-portable/LeatherCAD.exe` хранится через Git LFS. Перед клонированием или получением сборки установите Git LFS и выполните `git lfs install`. После клонирования при необходимости выполните `git lfs pull`.
+
+## Исходная версия Tkinter
+
+Ниже описан старый релиз v0.0.2 (Python/Tkinter). В ветке main теперь основной EXE — Electron. Для запуска Python-версии из main выполните `python main.py`. Релиз GitHub не изменён.
+
 ## Установка и запуск (portable)
 
 1. Откройте [Releases](https://github.com/White29/LeatherCad/releases) и скачайте ZIP-архив `LeatherCad-v0.0.2-portable-win64.zip`.
@@ -55,7 +75,7 @@ Ctrl+Z отменяет последнее изменение проекта, в
 В PowerShell из корня проекта:
 
 ```powershell
-.\LeatherCad-portable\runtime\python.exe .\build_portable.py
+.\LeatherCad-portable\runtime\python.exe .\build_portable.py --legacy-tkinter
 ```
 
-Скрипт синхронизирует portable-приложение с исходниками и создаст актуальный ZIP в `release/`. Для проверки сборки без замены архива добавьте параметр `--check`. Настройки и личные проекты в ZIP не включаются. В Git хранится компактная рабочая папка с EXE и runtime, но не архив `release/`, локальные проекты, настройки и кэш. После проверки сборки обновляйте исходники и portable-папку одним коммитом. Стандартная библиотека Python упакована в один файл python39.zip; в релиз не попадают демонстрационные и служебные компоненты Tcl/Tk, не используемые LeatherCad. Это сокращает количество распаковываемых файлов. Часовой пояс берётся из Windows; приложение не использует именованные часовые пояса Tcl.
+Скрипт с параметром `--legacy-tkinter` выпускает отдельный архив `release/LeatherCad-v0.0.2-legacy-tkinter-win64.zip`, не перезаписывая Electron EXE. `--check` проверяет сборку без замены архива. Личные проекты, настройки и recent_projects.json в Git и архивы не включаются.

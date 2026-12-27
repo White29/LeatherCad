@@ -1,0 +1,283 @@
+import {Component, HostListener, ViewChild, effect, inject, signal} from '@angular/core';
+import {CadCanvas} from './cad-canvas';
+import {EditorStore} from './editor-store';
+import {EditorIcon} from './editor-icon';
+import {Direction, Shape, TemplateKind, TEMPLATES, positive} from './document';
+import {bounds, lengthCm} from './geometry';
+import {RecentProject} from './desktop-bridge';
+import {decodeDocument, encodeDocument} from './document-codec';
+import {layerLabel} from './layers';
+
+@Component({
+  selector:'lc-app',
+  standalone:true,
+  imports:[CadCanvas, EditorIcon],
+  templateUrl:'./app.component.html'
+})
+export class AppComponent {
+  readonly desktopAvailable=!!window.leatherCadDesktop;
+  readonly home=signal(true);
+  readonly settingsOpen=signal(false);
+  readonly recentProjects=signal<RecentProject[]>([]);
+  readonly store=inject(EditorStore);
+  readonly layerLabel=layerLabel;
+  readonly templates=Object.entries(TEMPLATES) as [TemplateKind,typeof TEMPLATES[TemplateKind]][];
+  readonly drawingTools = [
+    {id: 'rectangle', label: 'Прямоугольник'},
+    {id: 'circle', label: 'Круг'},
+    {id: 'line', label: 'Отрезок'}
+  ] as const;
+  readonly dialog=signal<'new' | 'resize' | 'templates' | null>(null);
+  readonly error=signal('');
+  readonly closePrompt=signal(false);
+  readonly closingSave=signal(false);
+  dialogWidth=100;
+  dialogHeight=70;
+  @ViewChild(CadCanvas) private canvas?: CadCanvas;
+
+  constructor() {
+    window.leatherCadDesktop?.onCloseRequest(()=>{
+      if (this.store.dirty()) this.closePrompt.set(true);
+      else window.leatherCadDesktop?.approveClose();
+    });
+    this.store.create(100,70);
+    try {
+      const theme=localStorage.getItem('leathercad-theme');
+      if (theme==='light' || theme==='dark') this.store.theme.set(theme);
+      const grid=localStorage.getItem('leathercad-grid');
+      if (grid==='off' || grid==='on') this.store.gridVisible.set(grid==='on');
+    } catch (error) {
+      console.warn('Не удалось прочитать настройки темы',error);
+    }
+    effect(()=>{
+      const theme=this.store.theme();
+      const grid=this.store.gridVisible() ? 'on' : 'off';
+      try {
+        localStorage.setItem('leathercad-theme',theme);
+        localStorage.setItem('leathercad-grid',grid);
+      } catch (error) {console.warn('Не удалось сохранить настройки интерфейса',error);}
+    });
+    void this.loadRecents();
+  }
+  private async loadRecents(): Promise<void> {
+    if (!window.leatherCadDesktop) return;
+    try {this.recentProjects.set(await window.leatherCadDesktop.recent());}
+    catch (error) {console.error('Не удалось получить недавние проекты',error);}
+  }
+  async goHome(): Promise<void> {
+    if (this.store.dirty() && !confirm('Вернуться на главный экран без сохранения проекта?')) return;
+    try {
+      await window.leatherCadDesktop?.reset();
+      this.store.create(100,70);
+      this.home.set(true);
+      this.settingsOpen.set(false);
+      this.dialog.set(null);
+      await this.loadRecents();
+    } catch (error) {
+      console.error('Не удалось закрыть проект',error);
+      this.error.set('Не удалось закрыть проект');
+    }
+  }
+  async openRecent(project: RecentProject): Promise<void> {
+    const desktop=window.leatherCadDesktop;
+    if (!desktop) return;
+    try {
+      const file=await desktop.openRecent(project.id);
+      decodeDocument(file.text);
+      await desktop.acceptOpen(file.token);
+      this.store.open(file.text,file.name);
+      this.home.set(false);
+      this.error.set('');
+      await this.loadRecents();
+    } catch (error) {
+      console.error('Не удалось открыть недавний проект',error);
+      this.error.set('Не удалось открыть проект. Проверьте, существует ли файл.');
+    }
+  }
+  @HostListener('document:keydown',['$event'])
+  keyboard(event: KeyboardEvent): void {
+    if (this.closePrompt()) {
+      if (event.key==='Escape' && !this.closingSave()) this.closePrompt.set(false);
+      return;
+    }
+    if (event.key==='Escape') {
+      this.dialog.set(null); this.store.chooseTool('cursor'); return;
+    }
+    if (this.home()) return;
+    if (event.ctrlKey && event.key.toLowerCase()==='s') {event.preventDefault(); this.save();}
+    if ((event.target as HTMLElement)?.matches('input, select, textarea')) return;
+    if (event.ctrlKey && event.key.toLowerCase()==='z') {event.preventDefault(); this.store.undo();}
+    if (event.key==='Delete') this.store.deleteSelected();
+  }
+  showDialog(kind: 'new' | 'resize' | 'templates'): void {
+    const doc=this.store.document();
+    this.dialogWidth=kind==='resize' && doc ? doc.width_cm : 100;
+    this.dialogHeight=kind==='resize' && doc ? doc.height_cm : 70;
+    this.error.set('');
+    this.dialog.set(kind);
+  }
+  async applyDimensions(): Promise<void> {
+    if (!positive(this.dialogWidth) || !positive(this.dialogHeight)) {
+      this.error.set('Введите положительные размеры до 100 000 см'); return;
+    }
+    if (this.dialog()==='new') {
+      if (this.store.dirty() && !confirm('Создать новый проект без сохранения текущего?')) return;
+      try {
+        await window.leatherCadDesktop?.reset();
+      } catch (error) {
+        console.error('Не удалось создать проект',error);
+        this.error.set('Не удалось создать проект'); return;
+      }
+      this.store.create(this.dialogWidth,this.dialogHeight);
+      this.home.set(false);
+      this.settingsOpen.set(false);
+    } else this.store.resize(this.dialogWidth,this.dialogHeight);
+    this.canvas?.resetView();
+    this.dialog.set(null);
+  }
+  async requestOpen(input: HTMLInputElement): Promise<void> {
+    const desktop=window.leatherCadDesktop;
+    if (!desktop) {input.click(); return;}
+    try {
+      const file=await desktop.open();
+      if (!file) return;
+      if (this.store.dirty() && !confirm('Открыть файл без сохранения текущего проекта?')) return;
+      decodeDocument(file.text);
+      await desktop.acceptOpen(file.token);
+      this.store.open(file.text,file.name);
+      this.home.set(false);
+      this.settingsOpen.set(false);
+      this.canvas?.resetView();
+      this.error.set('');
+      await this.loadRecents();
+    } catch (error) {
+      console.error('Не удалось открыть проект',error);
+      this.error.set(error instanceof Error ? error.message : 'Не удалось открыть проект');
+    }
+  }
+  async open(event: Event): Promise<void> {
+    const input=event.target as HTMLInputElement, file=input.files?.[0];
+    if (!file) return;
+    try {
+      const text=await file.text();
+      if (this.store.dirty() && !confirm('Открыть файл без сохранения текущего проекта?')) return;
+      this.store.open(text,file.name);
+      this.home.set(false);
+      this.settingsOpen.set(false);
+      this.canvas?.resetView();
+      this.error.set('');
+    } catch (error) {
+      console.error('Не удалось открыть проект',error);
+      this.error.set(error instanceof Error ? error.message : 'Не удалось открыть проект');
+    } finally {input.value='';}
+  }
+  async save(saveAs=false): Promise<void> {
+    const doc=this.store.document();
+    if (!doc) return;
+    let text: string;
+    try {
+      text=encodeDocument(doc);
+    } catch (error) {
+      console.error('Проект не соответствует формату',error);
+      this.error.set('Не удалось сохранить проект. Проверьте параметры фигур.');
+      return;
+    }
+    if (window.leatherCadDesktop) {
+      try {
+        const result=await window.leatherCadDesktop.save(text,saveAs);
+        if (!result) return;
+        this.store.filename.set(result.name);
+        if (JSON.stringify(this.store.document(),null,2)===text) this.store.dirty.set(false);
+        await this.loadRecents();
+      } catch (error) {
+        console.error('Не удалось сохранить проект',error);
+        this.error.set('Не удалось сохранить проект');
+      }
+      return;
+    }
+    const blob=new Blob([text],{type:'application/json'});
+    const url=URL.createObjectURL(blob);
+    const link=document.createElement('a');
+    link.href=url; link.download=this.store.filename(); link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    this.store.dirty.set(false);
+  }
+  async saveAndClose(): Promise<void> {
+    if (this.closingSave()) return;
+    this.error.set('');
+    this.closingSave.set(true);
+    try {
+      await this.save();
+      if (!this.store.dirty()) window.leatherCadDesktop?.approveClose();
+    } finally {
+      this.closingSave.set(false);
+    }
+  }
+  closeWithoutSaving(): void {
+    if (!this.closingSave()) window.leatherCadDesktop?.approveClose();
+  }
+  @HostListener('window:beforeunload',['$event'])
+  beforeUnload(event: BeforeUnloadEvent): void {
+    if (!window.leatherCadDesktop && this.store.dirty()) {event.preventDefault(); event.returnValue='';}
+  }
+  chooseTemplate(kind: TemplateKind): void {
+    this.store.chooseTemplate(kind); this.dialog.set(null);
+  }
+  number(event: Event): number {
+    return Number((event.target as HTMLInputElement).value.replace(',','.'));
+  }
+  updateNumber(field: 'thickness' | 'angle' | 'offset' | 'radius', event: Event): void {
+    const value=this.number(event);
+    const valid=field==='angle' ? Number.isFinite(value) && Math.abs(value)<=1000000 :
+      positive(value,field==='offset' ? 1000000 : 100000);
+    if (!valid) {this.error.set('Некорректное значение параметра'); return;}
+    this.error.set('');
+    if (field==='offset') {
+      if (this.store.tool()!=='contour' && this.store.shape()?.source_id) this.store.edit({offset_mm:value});
+      else this.store.offset=value;
+    } else if (field==='radius') this.store.radius=value;
+    else {
+      const change: Partial<Shape>={[field]:field==='angle' ? ((value%360)+360)%360 : value};
+      this.store.edit(change);
+    }
+  }
+  updateSize(axis: 'width' | 'height', event: Event): void {
+    const s=this.store.shape(), value=this.number(event);
+    if (!s || !positive(value)) {this.error.set('Некорректный размер'); return;}
+    const [l,t,r,b]=bounds(s.coords);
+    this.error.set('');
+    if (s.type==='circle') {this.store.setSize(value,value); return;}
+    this.store.setSize(axis==='width' ? value : r-l,axis==='height' ? value : b-t);
+  }
+  updateDirection(event: Event): void {
+    const direction=(event.target as HTMLSelectElement).value as Direction;
+    if (!['inside','outside','center'].includes(direction)) return;
+    this.store.edit({direction});
+  }
+  updateColor(event: Event): void {
+    const color=(event.target as HTMLInputElement).value;
+    if (!/^#[0-9a-f]{6}$/i.test(color)) return;
+    this.store.edit({color});
+  }
+  updateSide(event: Event): void {
+    const outward=(event.target as HTMLSelectElement).value==='outside';
+    if (this.store.tool()!=='contour' && this.store.shape()?.source_id) this.store.edit({offset_outward:outward});
+    else this.store.outward=outward;
+  }
+  size(axis: 'width' | 'height'): number {
+    const s=this.store.shape();
+    if (!s) return 0;
+    const [l,t,r,b]=bounds(s.coords);
+    return +(axis==='width' ? r-l : b-t).toFixed(4);
+  }
+  length(): string {
+    const s=this.store.shape();
+    return s ? (lengthCm(s)*10).toFixed(2).replace('.',',')+' мм' : '—';
+  }
+  thickness(): number {return this.store.shape()?.thickness ?? this.store.style.thickness;}
+  angle(): number {return this.store.shape()?.angle ?? this.store.style.angle;}
+  color(): string {return this.store.shape()?.color ?? this.store.style.color;}
+  direction(): Direction {return this.store.shape()?.direction ?? this.store.style.direction;}
+  offset(): number {return this.store.shape()?.offset_mm ?? this.store.offset;}
+  outward(): boolean {return this.store.shape()?.offset_outward ?? this.store.outward;}
+}
