@@ -4,6 +4,13 @@ import {Component, input} from '@angular/core';
 const paths = {
   visible: 'M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
   lock: 'M6 10h12v10H6z M8.5 10V7a3.5 3.5 0 0 1 7 0v3',
+  fileUpload: 'M6 3.5h8l4.5 4.7V20.5H6z M14 3.5v5h4.5 M12 17v-6 M9 14l3-3 3 3',
+  project: 'M3.3 6h6l2 2h9.4v11H3.3z M9 14h6m-3-3v6',
+  clock: 'M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17z M12 7v5l3 2',
+  search: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z M15.1 15.1l4.5 4.5',
+  filter: 'M4 5h16l-6.3 7v6l-3.4 2v-8z',
+  sort: 'M8 4v16 M5 7l3-3 3 3 M16 20V4 M13 17l3 3 3-3',
+  arrowUpRight: 'M6 18 18 6 M8 6h10v10',
   home: 'M3.5 11 12 3.8 20.5 11 M6.5 9.5V20h11V9.5 M10 20v-6h4v6',
   grid: 'M4 4h16v16H4z M4 9.3h16 M4 14.7h16 M9.3 4v16 M14.7 4v16',
   new: 'M6 3.5h8l4.5 4.7V20.5H6z M14 3.5v5h4.5',

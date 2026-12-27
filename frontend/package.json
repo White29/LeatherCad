@@ -8,7 +8,7 @@
     "prebuild": "node sync-icon.cjs",
     "start": "ng serve --host 127.0.0.1",
     "build": "ng build",
-    "contracts": "tsc --module commonjs --target es2022 --strict --skipLibCheck --outDir .contract-build src/app/document.ts src/app/document-codec.ts src/app/geometry.ts src/app/cad-viewport.ts src/app/layers.ts src/app/guides.ts src/app/marquee.ts src/app/shortcuts.ts src/app/polygon.ts src/app/polyline.ts && node --test contracts/document-contract.cjs contracts/viewport-contract.cjs contracts/layers-contract.cjs contracts/guides-contract.cjs contracts/marquee-contract.cjs contracts/shortcuts-contract.cjs contracts/polygon-contract.cjs contracts/polyline-contract.cjs",
+    "contracts": "tsc --module commonjs --target es2022 --strict --skipLibCheck --outDir .contract-build src/app/document.ts src/app/document-codec.ts src/app/geometry.ts src/app/cad-viewport.ts src/app/layers.ts src/app/guides.ts src/app/marquee.ts src/app/shortcuts.ts src/app/polygon.ts src/app/polyline.ts src/app/home-files.ts && node --test contracts/document-contract.cjs contracts/viewport-contract.cjs contracts/layers-contract.cjs contracts/guides-contract.cjs contracts/marquee-contract.cjs contracts/shortcuts-contract.cjs contracts/polygon-contract.cjs contracts/polyline-contract.cjs contracts/home-files-contract.cjs",
     "desktop": "npm run build && electron .",
     "package": "npm run build && electron-builder"
   },

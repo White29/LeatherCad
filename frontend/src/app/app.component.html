@@ -13,29 +13,83 @@
         }
       </div>
     </header>
-    <main class="home-screen" aria-label="Главный экран">
-      <section class="home-create">
-        <div class="home-create-content">
-          <h1>LeatherCAD</h1>
-          <button class="create-button" aria-label="Создать файл" (click)="showDialog('new')">+</button>
-          <span class="create-caption">Создать файл</span>
-          <button class="open-button" (click)="requestOpen(fileInput)">Открыть файл…</button>
-        </div>
-      </section>
-      <section class="home-recent" aria-labelledby="recent-title">
-        <h2 id="recent-title">Недавние проекты</h2>
-        @if (recentProjects().length) {
-          <div class="recent-list">
-            @for (project of recentProjects(); track project.id) {
-              <button class="recent-project" [title]="project.path" (click)="openRecent(project)">
-                <strong>{{project.name}}</strong><span>{{project.path}}</span>
-              </button>
+    <main class="home-screen files-screen" aria-label="Файлы">
+      <div class="files-content">
+        <header class="files-heading">
+          <div><h1>Файлы</h1><p>Открывайте и создавайте свои выкройки</p></div>
+          <button class="files-open" (click)="requestOpen(fileInput)" [disabled]="fileBusy()" aria-label="Открыть файл">
+            <span class="open-glyph"><lc-icon name="fileUpload"/></span>Открыть файл<span class="shortcut">Ctrl+O</span>
+          </button>
+        </header>
+        <section class="file-actions" aria-label="Создание">
+          <button class="file-action" (click)="showDialog('new')" [disabled]="fileBusy()">
+            <span class="file-action-icon"><lc-icon name="new"/></span><span class="action-plus">+</span>
+            <strong>Создать файл</strong><small>Новый чертёж с нуля</small>
+          </button>
+          <button class="file-action" (click)="showDialog('project')" [disabled]="fileBusy()">
+            <span class="file-action-icon project-icon"><lc-icon name="project"/></span><span class="action-plus">+</span>
+            <strong>Создать проект</strong><small>Папка для новой работы</small>
+          </button>
+        </section>
+        <section class="files-recent" aria-labelledby="recent-title">
+          <div class="section-title"><h2 id="recent-title">Недавно изменённые</h2></div>
+          @if (filesLoading() && !recentModified().length) {
+            <div class="recent-file-grid" aria-busy="true"><div class="file-skeleton"></div><div class="file-skeleton"></div><div class="file-skeleton"></div></div>
+          } @else if (recentModified().length) {
+            <div class="recent-file-grid">
+              @for (file of recentModified(); track file.id) {
+                <button class="recent-file" [title]="file.path" (click)="openRecent(file)" [disabled]="fileBusy() || file.available===false">
+                  <span class="file-glyph"><lc-icon name="new"/></span>
+                  <span class="file-details"><strong>{{file.name}}</strong><small>{{displaySize(file.size)}} · {{displayDate(file.modifiedAt)}}</small></span>
+                  <span class="file-arrow" aria-hidden="true"><lc-icon name="arrowUpRight"/></span>
+                </button>
+              }
+            </div>
+          } @else {
+            <div class="recent-empty"><span class="empty-glyph"><lc-icon name="clock"/></span>
+              <span><strong>Недавних изменений пока нет</strong><small>Здесь появятся сохранённые и открытые чертежи.</small></span>
+            </div>
+          }
+        </section>
+        <section class="all-files" aria-labelledby="all-files-title">
+          <div class="section-title"><h2 id="all-files-title">Все файлы <span class="files-count">{{recentProjects().length}}</span></h2></div>
+          <div class="files-controls">
+            <label class="file-search"><lc-icon name="search"/><input type="search" aria-label="Поиск файлов" placeholder="Поиск по названию или пути" [value]="filesQuery()" (input)="updateFileSearch($event)"></label>
+            <label class="file-select"><lc-icon name="filter"/><select aria-label="Фильтр файлов" [value]="fileFilter()" (change)="updateFileFilter($event)">
+              <option value="all">Все форматы</option><option value="lcad">LCAD</option><option value="leathercad">LeatherCAD</option><option value="json">JSON</option><option value="other">Другие</option>
+            </select></label>
+            <label class="file-select"><lc-icon name="sort"/><select aria-label="Сортировка файлов" [value]="fileSort()" (change)="updateFileSort($event)">
+              <option value="modified-desc">Сначала новые</option><option value="modified-asc">Сначала старые</option><option value="name-asc">Имя: А–Я</option><option value="name-desc">Имя: Я–А</option><option value="size-desc">Размер: по убыванию</option><option value="size-asc">Размер: по возрастанию</option>
+            </select></label>
+          </div>
+          <div class="file-table" [attr.aria-busy]="filesLoading()">
+            <div class="file-table-header"><span>Имя файла</span><span>Формат</span><span>Размер</span><span>Изменён</span><span></span></div>
+            @if (filesLoading() && !recentProjects().length) {
+              <div class="files-loading">Загрузка файлов…</div>
+            } @else if (visibleFiles().length) {
+              @for (file of visibleFiles(); track file.id) {
+                <button class="file-row" [title]="file.path" [disabled]="fileBusy() || file.available===false" (click)="openRecent(file)">
+                  <span class="file-name-cell"><span class="file-glyph"><lc-icon name="new"/></span><span class="file-details"><strong>{{file.name}}</strong><small>{{file.available===false ? 'Файл недоступен' : file.path}}</small></span></span>
+                  <span class="file-format">{{fileType(file.name)==='other' ? 'Файл' : fileType(file.name).toUpperCase()}}</span>
+                  <span>{{displaySize(file.size)}}</span><span>{{displayDate(file.modifiedAt)}}</span><span class="file-arrow" aria-hidden="true"><lc-icon name="arrowUpRight"/></span>
+                </button>
+              }
+            } @else {
+              <div class="files-empty">
+                <span class="empty-file-icon"><lc-icon name="fileUpload"/></span>
+                @if (recentProjects().length) {
+                  <strong>Файлы не найдены</strong><small>Измените поисковый запрос или фильтр.</small>
+                } @else {
+                  <strong>Пока нет файлов</strong><small>Создайте новый чертёж или откройте существующий файл .lcad.</small>
+                  <button class="empty-open" (click)="requestOpen(fileInput)" [disabled]="fileBusy()">Открыть файл</button>
+                }
+              </div>
             }
           </div>
-        } @else {
-          <p>Здесь появятся открытые и сохранённые проекты</p>
-        }
-      </section>
+          @if (fileBusy()) {<p class="files-status" role="status"><span class="loading-spinner"></span>Открытие файла…</p>}
+          @if (error() && !dialog()) {<p class="files-error" role="alert">{{error()}}</p>}
+        </section>
+      </div>
     </main>
   } @else {
   <header class="topbar">
@@ -274,14 +328,19 @@
             </button>
           }
         } @else {
-          <h2 id="dialog-title">{{kind==='new' ? 'Новый проект' : 'Размер холста'}}</h2>
+          <h2 id="dialog-title">{{kind==='project' ? 'Создать проект' : kind==='new' ? 'Создать файл' : 'Размер холста'}}</h2>
           <form (submit)="$event.preventDefault(); applyDimensions()">
+            @if (kind==='project') {
+              <label>Имя проекта <input type="text" required maxlength="80" placeholder="Например, Кошелёк"
+                [value]="projectName" (input)="updateProjectName($event)"></label>
+            }
             <label>Ширина, см <input type="number" min="0.000001" step="any" required
               [value]="dialogWidth" (input)="dialogWidth=number($event)"></label>
             <label>Высота, см <input type="number" min="0.000001" step="any" required
               [value]="dialogHeight" (input)="dialogHeight=number($event)"></label>
-            <button class="primary" type="submit">Применить</button>
+            <button class="primary" type="submit" [disabled]="fileBusy()">{{kind==='project' ? 'Создать проект' : kind==='new' ? 'Создать файл' : 'Применить'}}</button>
           </form>
+          @if (error()) {<p class="files-error" role="alert">{{error()}}</p>}
         }
         <button class="wide" (click)="dialog.set(null)">Закрыть</button>
       </section>

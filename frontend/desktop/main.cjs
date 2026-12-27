@@ -25,7 +25,7 @@ async function loadRecent() {
   if (recentProjects) return recentProjects;
   try {
     const data = JSON.parse(await fs.readFile(recentFile(), 'utf8'));
-    recentProjects = Array.isArray(data) ? data.filter(item => typeof item === 'string').slice(0, 20) : [];
+    recentProjects = Array.isArray(data) ? [...new Set(data.filter(item => typeof item === 'string'))] : [];
   } catch (error) {
     console.warn('Не удалось прочитать список недавних проектов', error);
     recentProjects = [];
@@ -35,7 +35,7 @@ async function loadRecent() {
 
 async function rememberProject(filePath) {
   const projects = await loadRecent();
-  recentProjects = [filePath, ...projects.filter(item => item !== filePath)].slice(0, 20);
+  recentProjects = [filePath, ...projects.filter(item => item !== filePath)];
   const contents = JSON.stringify(recentProjects, null, 2);
   recentWrites = recentWrites.then(async () => {
     await fs.mkdir(path.dirname(recentFile()), {recursive: true});
@@ -66,7 +66,15 @@ function registerFileCommands() {
     return readProject(result.filePaths[0]);
   });
   ipcMain.handle('document:recent', async () => {
-    return (await loadRecent()).map(filePath => ({id: filePath, name: path.basename(filePath), path: filePath}));
+    return Promise.all((await loadRecent()).map(async filePath => {
+      const file = {id: filePath, name: path.basename(filePath), path: filePath};
+      try {
+        const stat = await fs.stat(filePath);
+        return {...file, modifiedAt: stat.mtimeMs, size: stat.size, available: stat.isFile()};
+      } catch {
+        return {...file, available: false};
+      }
+    }));
   });
   ipcMain.handle('document:open-recent', async (_event, id) => {
     const projects = await loadRecent();
@@ -78,6 +86,31 @@ function registerFileCommands() {
     currentPath = pendingOpen.filePath;
     pendingOpen = null;
     await rememberProject(currentPath);
+  });
+  ipcMain.handle('document:create-project', async (_event, name, text) => {
+    if (typeof name !== 'string' || typeof text !== 'string' ||
+      !name.trim() || name.length > 80 || name !== name.trim() ||
+      /[<>:"/\\|?*\x00-\x1f]/.test(name) || /[. ]$/.test(name) ||
+      /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(name)) {
+      throw new Error('Недопустимое имя проекта');
+    }
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Выберите папку для нового проекта', properties: ['openDirectory', 'createDirectory']
+    });
+    if (result.canceled || !result.filePaths.length) return null;
+    const directory = path.join(result.filePaths[0],name);
+    const destination = path.join(directory,name+'.lcad');
+    await fs.mkdir(directory);
+    try {
+      await fs.writeFile(destination,text,{encoding:'utf8',flag:'wx'});
+    } catch (error) {
+      // Only remove the newly created empty directory. Never overwrite an existing project.
+      await fs.rmdir(directory).catch(()=>{});
+      throw error;
+    }
+    currentPath=destination; pendingOpen=null;
+    await rememberProject(destination);
+    return {name:path.basename(destination)};
   });
   ipcMain.handle('document:reset', () => {
     currentPath = null;

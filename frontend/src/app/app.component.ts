@@ -1,13 +1,14 @@
-import {Component, ElementRef, HostListener, ViewChild, effect, inject, signal} from '@angular/core';
+import {Component, ElementRef, HostListener, ViewChild, computed, effect, inject, signal} from '@angular/core';
 import {CadCanvas} from './cad-canvas';
 import {isUndoShortcut} from './shortcuts';
 import {EditorStore} from './editor-store';
 import {EditorIcon} from './editor-icon';
-import {Direction, GuideStyle, Shape, TemplateKind, TEMPLATES, templateDimensionsMm, millimetresToCentimetres, displayMillimetres, positive, isEllipse} from './document';
+import {Direction, GuideStyle, Shape, TemplateKind, TEMPLATES, templateDimensionsMm, millimetresToCentimetres, displayMillimetres, positive, isEllipse, newDocument} from './document';
 import {bounds, lengthCm} from './geometry';
 import {RecentProject} from './desktop-bridge';
 import {decodeDocument, encodeDocument} from './document-codec';
 import {layerLabel} from './layers';
+import {FileFilter, FileSort, displayDate, displaySize, fileType, filterFiles, recentlyModified} from './home-files';
 
 @Component({
   selector:'lc-app',
@@ -20,6 +21,22 @@ export class AppComponent {
   readonly home=signal(true);
   readonly settingsOpen=signal(false);
   readonly recentProjects=signal<RecentProject[]>([]);
+  readonly filesQuery=signal('');
+  readonly fileFilter=signal<FileFilter>('all');
+  readonly fileSort=signal<FileSort>('modified-desc');
+  readonly filesLoading=signal(false);
+  readonly fileBusy=signal(false);
+  readonly recentModified=computed(()=>recentlyModified(this.recentProjects()));
+  readonly visibleFiles=computed(()=>filterFiles(this.recentProjects(),this.filesQuery(),this.fileFilter(),this.fileSort()));
+  readonly displayDate=displayDate;
+  readonly displaySize=displaySize;
+  readonly fileType=fileType;
+  projectName='';
+  updateFileSearch(event:Event):void {this.filesQuery.set((event.target as HTMLInputElement).value);}
+  updateFileFilter(event:Event):void {this.fileFilter.set((event.target as HTMLSelectElement).value as FileFilter);}
+  updateFileSort(event:Event):void {this.fileSort.set((event.target as HTMLSelectElement).value as FileSort);}
+  updateProjectName(event:Event):void {this.projectName=(event.target as HTMLInputElement).value;}
+
   readonly store=inject(EditorStore);
   readonly layerLabel=layerLabel;
   readonly draggedLayer=signal<number | null>(null);
@@ -35,7 +52,7 @@ export class AppComponent {
     {id: 'circle', label: 'Круг'},
     {id: 'line', label: 'Отрезок'}
   ] as const;
-  readonly dialog=signal<'new' | 'resize' | 'templates' | null>(null);
+  readonly dialog=signal<'new' | 'project' | 'resize' | 'templates' | null>(null);
   readonly error=signal('');
   readonly closePrompt=signal(false);
   readonly closingSave=signal(false);
@@ -74,8 +91,10 @@ export class AppComponent {
   }
   private async loadRecents(): Promise<void> {
     if (!window.leatherCadDesktop) return;
+    this.filesLoading.set(true);
     try {this.recentProjects.set(await window.leatherCadDesktop.recent());}
     catch (error) {console.error('Не удалось получить недавние проекты',error);}
+    finally {this.filesLoading.set(false);}
   }
   async goHome(): Promise<void> {
     if (this.store.dirty() && !confirm('Вернуться на главный экран без сохранения проекта?')) return;
@@ -93,7 +112,8 @@ export class AppComponent {
   }
   async openRecent(project: RecentProject): Promise<void> {
     const desktop=window.leatherCadDesktop;
-    if (!desktop) return;
+    if (!desktop || this.fileBusy()) return;
+    this.fileBusy.set(true);
     try {
       const file=await desktop.openRecent(project.id);
       decodeDocument(file.text);
@@ -105,7 +125,7 @@ export class AppComponent {
     } catch (error) {
       console.error('Не удалось открыть недавний проект',error);
       this.error.set('Не удалось открыть проект. Проверьте, существует ли файл.');
-    }
+    } finally {this.fileBusy.set(false);}
   }
   @HostListener('document:keydown',['$event'])
   keyboard(event: KeyboardEvent): void {
@@ -122,7 +142,14 @@ export class AppComponent {
       if(this.canvas)this.canvas.cancelInteraction();else this.store.cancelCurrentAction();
       return;
     }
-    if (this.home()) return;
+    if (this.home()) {
+      if(event.ctrlKey && event.key.toLowerCase()==='o' && !this.dialog()) {
+        event.preventDefault();
+        const input=document.querySelector<HTMLInputElement>('input[type=file]');
+        if(input)void this.requestOpen(input);
+      }
+      return;
+    }
     if (event.ctrlKey && event.key.toLowerCase()==='s') {event.preventDefault(); this.save();}
     if (isUndoShortcut(event)) {
       // Let uncommitted dialog and layer-name text keep native text undo.
@@ -147,16 +174,48 @@ export class AppComponent {
       if(button instanceof HTMLElement&&document.activeElement===button)button.blur();
     }
   }
-  showDialog(kind: 'new' | 'resize' | 'templates'): void {
+  showDialog(kind: 'new' | 'project' | 'resize' | 'templates'): void {
     const doc=this.store.document();
     this.dialogWidth=kind==='resize' && doc ? doc.width_cm : 100;
     this.dialogHeight=kind==='resize' && doc ? doc.height_cm : 70;
     this.error.set('');
+    if(kind==='project') this.projectName='';
     this.dialog.set(kind);
   }
   async applyDimensions(): Promise<void> {
     if (!positive(this.dialogWidth) || !positive(this.dialogHeight)) {
       this.error.set('Введите положительные размеры до 100 000 см'); return;
+    }
+    if (this.dialog()==='project') {
+      const name=this.projectName.trim();
+      if (!name || name.length>80 || /[<>:"/\\|?*\x00-\x1f]/.test(name) || /[. ]$/.test(name) ||
+        /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(name)) {
+        this.error.set('Введите допустимое имя проекта (до 80 символов)'); return;
+      }
+      if(this.fileBusy())return;
+      this.fileBusy.set(true);
+      try {
+        const text=encodeDocument(newDocument(this.dialogWidth,this.dialogHeight));
+        const desktop=window.leatherCadDesktop;
+        if(desktop) {
+          const result=await desktop.createProject(name,text);
+          if(!result)return;
+          this.store.open(text,result.name);
+        } else {
+          this.store.create(this.dialogWidth,this.dialogHeight);
+          this.store.filename.set(name+'.lcad');
+        }
+        this.home.set(false);
+        this.settingsOpen.set(false);
+        this.dialog.set(null);
+        this.error.set('');
+        this.canvas?.resetView();
+        await this.loadRecents();
+      } catch(error) {
+        console.error('Не удалось создать проект',error);
+        this.error.set('Не удалось создать проект. Проверьте имя и выбранную папку.');
+      } finally {this.fileBusy.set(false);}
+      return;
     }
     if (this.dialog()==='new') {
       if (this.store.dirty() && !confirm('Создать новый проект без сохранения текущего?')) return;
@@ -176,6 +235,8 @@ export class AppComponent {
   async requestOpen(input: HTMLInputElement): Promise<void> {
     const desktop=window.leatherCadDesktop;
     if (!desktop) {input.click(); return;}
+    if(this.fileBusy())return;
+    this.fileBusy.set(true);
     try {
       const file=await desktop.open();
       if (!file) return;
@@ -191,7 +252,7 @@ export class AppComponent {
     } catch (error) {
       console.error('Не удалось открыть проект',error);
       this.error.set(error instanceof Error ? error.message : 'Не удалось открыть проект');
-    }
+    } finally {this.fileBusy.set(false);}
   }
   async open(event: Event): Promise<void> {
     const input=event.target as HTMLInputElement, file=input.files?.[0];
