@@ -1,5 +1,6 @@
 import {Component, ElementRef, HostListener, ViewChild, effect, inject, signal} from '@angular/core';
 import {CadCanvas} from './cad-canvas';
+import {isUndoShortcut} from './shortcuts';
 import {EditorStore} from './editor-store';
 import {EditorIcon} from './editor-icon';
 import {Direction, Shape, TemplateKind, TEMPLATES, positive} from './document';
@@ -114,12 +115,18 @@ export class AppComponent {
     }
     if (this.home()) return;
     if (event.ctrlKey && event.key.toLowerCase()==='s') {event.preventDefault(); this.save();}
-    if ((event.target as HTMLElement)?.matches('input, select, textarea')) return;
+    if (isUndoShortcut(event)) {
+      // Let uncommitted dialog and layer-name text keep native text undo.
+      if (this.dialog() || this.renamingLayer()!==null) return;
+      event.preventDefault();
+      this.canvas?.cancelGuide(); this.canvas?.cancelMarquee(); this.store.undo();
+      return;
+    }
+    if (event.target instanceof HTMLElement && event.target.matches('input, select, textarea')) return;
     if (event.key==='F2' && this.store.shape()) {
       event.preventDefault();
       this.beginLayerRename(this.store.shape()!);
     }
-    if (event.ctrlKey && event.key.toLowerCase()==='z') {event.preventDefault(); this.canvas?.cancelGuide(); this.canvas?.cancelMarquee(); this.store.undo();}
     if (event.key==='Delete') {this.canvas?.cancelGuide();this.canvas?.cancelMarquee();this.store.deleteSelected();}
   }
   showDialog(kind: 'new' | 'resize' | 'templates'): void {
