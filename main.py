@@ -12,6 +12,8 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.abspath(os.environ.get('LEATHERCAD_DATA_DIR', APP_DIR))
 PREFS = os.path.join(DATA_DIR, 'settings.json')
 RECENTS = os.path.join(DATA_DIR, 'recent_projects.json')
+CANVAS_DPI = 300
+PIXELS_PER_CM = CANVAS_DPI / 2.54
 THEMES = {
     'light': {'bg':'#f6f6f4', 'surface':'#ffffff', 'text':'#222321', 'muted':'#777a75', 'border':'#dedfda', 'accent':'#292b28', 'accent_text':'#ffffff'},
     'dark': {'bg':'#1c1d1b', 'surface':'#292b28', 'text':'#eeeeea', 'muted':'#a2a59e', 'border':'#41443e', 'accent':'#eeeeea', 'accent_text':'#20211f'},
@@ -172,10 +174,32 @@ class App:
         self.drag = None
         self.style = {'color': '#808080', 'thickness': 2.0, 'direction': 'inside'}
         self.root.bind('<Delete>', self.delete_selected)
-        self.root.bind('<Control-z>', self.undo)
-        self.root.bind('<Control-Z>', self.undo)
+        # Use a first-priority bindtag so Entry/Text class bindings cannot consume undo.
+        self.root.bind_class('LeatherCadUndo', '<Control-KeyPress>', self.undo_shortcut)
+        self.root.bind('<Control-KeyPress>', self.undo_shortcut)
+        self.root.bind('<Map>', self.register_undo_widget, add='+')
+        self.register_undo_widget()
         self.render()
         self.update_titlebar()
+
+    def register_undo_widget(self, event=None):
+        widget = self.root if event is None else event.widget
+        # Do not undo the project while a separate modal dialog is open.
+        if widget.winfo_toplevel() is not self.root:
+            return
+        tags = widget.bindtags()
+        if 'LeatherCadUndo' not in tags:
+            widget.bindtags(('LeatherCadUndo', *tags))
+
+    def undo_shortcut(self, event):
+        if not (event.state & 0x4):
+            return
+        # Windows reports the physical virtual-key code even under a Russian layout.
+        # Ctrl+Z is the same key as Ctrl+Ya, whether Tk names it z or Cyrillic_ya.
+        keysym = str(event.keysym).lower()
+        if ((os.name == 'nt' and event.keycode == 0x5A) or
+                keysym in ('z', 'cyrillic_ya', '\u044f') or event.char == '\x1a'):
+            return self.undo(event)
 
     def snapshot(self):
         return {'dimensions': self.dimensions, 'objects': copy.deepcopy(self.objects),
@@ -234,9 +258,6 @@ class App:
         self.fillet_notice = None
         self.contour_notice = None
         self.render()
-        if self.dimensions:
-            self.draw_canvas()
-            self.area.focus_set()
         return 'break'
 
     def toggle_fullscreen(self, event=None):
@@ -330,6 +351,16 @@ class App:
         finally: menu.grab_release()
 
     def render(self):
+        # The editor is a persistent workspace. Only actual layout/theme changes
+        # require rebuilding it; tool selection, undo and saving refresh in place.
+        if (self.dimensions and getattr(self, 'area', None) is not None
+                and self.area.winfo_exists()
+                and getattr(self, '_layout_theme', None) == self.theme
+                and getattr(self, '_layout_fullscreen', None) == self.fullscreen):
+            self.refresh_editor()
+            return
+        self._layout_theme = self.theme
+        self._layout_fullscreen = self.fullscreen
         c = THEMES[self.theme]
         for child in self.root.winfo_children(): child.destroy()
         self.root.configure(bg=c['bg'])
@@ -390,25 +421,31 @@ class App:
             stats = tk.Frame(bar, bg=c['surface'], highlightbackground=c['border'],
                              highlightthickness=1, padx=10, pady=4)
             stats.pack(side='right', padx=(4, 0))
-            tk.Label(stats, text='Длина контура', bg=c['surface'], fg=c['muted'],
-                     font=('Segoe UI', 8)).pack(anchor='e')
+            stats_header = tk.Frame(stats, bg=c['surface'])
+            stats_header.pack(anchor='e')
+            tk.Label(stats_header, text='Длина контура', bg=c['surface'], fg=c['muted'],
+                     font=('Segoe UI', 8)).pack(side='left')
+            self.stats_warning = tk.Label(stats_header, bg=c['surface'], fg='#c24141', font=('Segoe UI', 8))
             tk.Label(stats, textvariable=self.stats_length, bg=c['surface'], fg=c['text'],
                      font=('Segoe UI', 10, 'bold'), width=19, anchor='e').pack()
-            self.stats_warning = tk.Label(stats, bg=c['surface'], fg='#c24141', font=('Segoe UI', 8))
-            tk.Label(bar, text=f'{width:g} × {height:g} см', bg=c['bg'], fg=c['muted'], font=('Segoe UI', 9)).pack(side='right', padx=12)
+            self.dimensions_label = tk.Label(bar, text=f'{width:g} × {height:g} см', bg=c['bg'], fg=c['muted'], font=('Segoe UI', 9))
+            self.dimensions_label.pack(side='right', padx=12)
             self.update_stats()
             workspace = tk.Frame(self.root, bg=c['bg'])
             workspace.pack(fill='both', expand=True, padx=(18, 24), pady=(8, 24))
             toolbar = tk.Frame(workspace, bg=c['bg'])
             toolbar.pack(side='left', fill='y', padx=(0, 8))
+            self.tool_buttons = {}
             for name, label in [('cursor', '↖'), ('rectangle', '□'), ('circle', '○'), ('line', '╱'), ('fillet', '╭'), ('contour', '▣')]:
                 button = self.button(toolbar, label, lambda n=name: self.select_tool(n), width=3)
                 if self.tool == name:
                     button.configure(bg=c['border'])
                 button.pack(fill='x', pady=2)
+                self.tool_buttons[name] = button
             template_btn = self.button(toolbar, '▧', lambda: self.open_template_menu(template_btn), width=3)
             if self.tool == 'template': template_btn.configure(bg=c['border'])
             template_btn.pack(fill='x', pady=2)
+            self.tool_buttons['template'] = template_btn
             def on_template_press(event):
                 self.open_template_menu(template_btn)
                 return 'break'
@@ -416,8 +453,22 @@ class App:
             tk.Frame(workspace, bg=c['border'], width=1).pack(side='left', fill='y', padx=(0, 12))
             content = tk.Frame(workspace, bg=c['bg'])
             content.pack(side='left', fill='both', expand=True)
-            self.properties = tk.Frame(content, bg=c['bg'])
-            self.properties.pack(side='top', fill='x')
+            # Reserve one fixed-height property strip. At narrow window widths
+            # the row scrolls horizontally instead of wrapping or shifting the canvas.
+            prop_height = max(36, template_btn.winfo_reqheight()+8)
+            strip = tk.Frame(content, bg=c['bg'])
+            strip.pack(side='top', fill='x')
+            strip.pack_propagate(False)
+            self.properties_view = tk.Canvas(strip, bg=c['bg'], height=prop_height,
+                highlightthickness=0, borderwidth=0, xscrollincrement=16)
+            self.properties_view.pack(side='top', fill='x')
+            self.properties_scroll = tk.Scrollbar(strip, orient='horizontal', command=self.properties_view.xview)
+            self.properties_view.configure(xscrollcommand=self.properties_scroll.set)
+            strip.configure(height=prop_height+self.properties_scroll.winfo_reqheight()+2)
+            self.properties = tk.Frame(self.properties_view, bg=c['bg'])
+            self.properties_view.create_window(0, 0, window=self.properties, anchor='nw')
+            self.properties_view.bind('<Configure>', self.update_properties_scroll)
+            self.properties.bind('<Configure>', self.update_properties_scroll)
             self.area = tk.Canvas(content, bg=c['bg'], highlightthickness=0, cursor='arrow' if self.tool == 'cursor' else 'crosshair')
             self.area.pack(side='top', fill='both', expand=True)
             self.show_properties()
@@ -432,6 +483,32 @@ class App:
             self.area.bind('<Button-4>', self.mouse_wheel)
             self.area.bind('<Button-5>', self.mouse_wheel)
         self.root.title('LeatherCad' + ((' — ' + os.path.basename(self.path)) if self.path else ''))
+
+    def refresh_editor(self):
+        c = THEMES[self.theme]
+        for name, button in self.tool_buttons.items():
+            button.configure(bg=c['border'] if self.tool == name else c['bg'])
+        width, height = self.dimensions
+        self.dimensions_label.configure(text=f'{width:g} × {height:g} см')
+        self.area.configure(cursor='arrow' if self.tool == 'cursor' else 'crosshair')
+        self.show_properties()
+        self.draw_canvas()
+        self.root.title('LeatherCad' + ((' — ' + os.path.basename(self.path)) if self.path else ''))
+        self.area.focus_set()
+
+    def update_properties_scroll(self, event=None):
+        view = self.properties_view
+        if not view.winfo_exists():
+            return
+        width = self.properties.winfo_reqwidth() if self.properties.winfo_children() else 0
+        available = max(1, view.winfo_width())
+        view.configure(scrollregion=(0, 0, max(available, width), view.winfo_height()))
+        if width > available:
+            if not self.properties_scroll.winfo_manager():
+                self.properties_scroll.pack(side='top', fill='x')
+        else:
+            self.properties_scroll.pack_forget()
+            view.xview_moveto(0)
 
     def open_template_menu(self, button):
         self.menu(button, [(spec['label'], lambda key=key: self.select_template(key))
@@ -466,7 +543,7 @@ class App:
     def canvas_geometry(self):
         width, height = self.dimensions
         cw, ch = self.area.winfo_width(), self.area.winfo_height()
-        fit = min(max(cw-48, 1)/width, max(ch-48, 1)/height, 200/2.54)
+        fit = min(max(cw-48, 1)/width, max(ch-48, 1)/height, PIXELS_PER_CM)
         scale = fit if self.zoom is None else self.zoom
         return (cw-width*scale)/2 + self.pan[0], (ch-height*scale)/2 + self.pan[1], scale
 
@@ -486,6 +563,8 @@ class App:
         self.finish_undo_group()
         self.prop_generation += 1
         for child in self.properties.winfo_children(): child.destroy()
+        self.properties_view.xview_moveto(0)
+        self.root.after_idle(self.update_properties_scroll)
         if self.tool == 'link_contour':
             c = THEMES[self.theme]
             tk.Label(self.properties, text=self.link_notice or
@@ -523,10 +602,10 @@ class App:
             side.configure(width=8, font=('Segoe UI', 9), relief='flat',
                            bg=c['bg'], fg=c['text'], highlightthickness=0)
             side.pack(side='left', padx=4)
-            self.contour_status = tk.Label(self.properties, text=self.contour_notice or
-                'Выберите фигуру. Линия проходит по центру нового контура.',
+            self.contour_status = tk.Label(row, text=self.contour_notice or
+                'Выберите фигуру для контура.',
                 bg=c['bg'], fg=c['muted'], font=('Segoe UI', 9), anchor='w')
-            self.contour_status.pack(fill='x', padx=6, pady=(0, 6))
+            self.contour_status.pack(side='left', padx=8)
             return
         if self.tool == 'fillet':
             c = THEMES[self.theme]
@@ -598,8 +677,6 @@ class App:
             direction.configure(width=9, font=('Segoe UI', 9), relief='flat', bg=c['bg'], fg=c['text'], highlightthickness=0)
             direction.pack(side='left', padx=4)
             self.prop_direction.trace_add('write', lambda *_: self.live_direction_changed(obj, generation))
-        row = tk.Frame(self.properties, bg=c['bg'])
-        row.pack(fill='x', pady=(0, 7))
         label('Поворот, °')
         self.prop_angle = entry(f"{(obj or self.style).get('angle', 0):.12g}", 'angle', 7)
         self.prop_color = (obj or self.style).get('color', '#808080')
@@ -655,8 +732,8 @@ class App:
         self.color_button = tk.Button(row, text='Цвет RGB', command=self.choose_color,
             bg=self.prop_color, fg='white' if sum(bytes.fromhex(self.prop_color[1:])) < 380 else 'black', relief='flat', padx=6)
         self.color_button.pack(side='left',padx=4)
-        tk.Label(self.properties,text='Размеры и поворот автоматически следуют за базовой фигурой.',
-                 bg=c['bg'],fg=c['muted'],font=('Segoe UI',9)).pack(anchor='w',padx=6,pady=(0,5))
+        tk.Label(row,text='Следует за базовой фигурой',
+                 bg=c['bg'],fg=c['muted'],font=('Segoe UI',9)).pack(side='left',padx=6)
 
     def start_existing_link(self):
         if self.selected is None: return
@@ -830,7 +907,7 @@ class App:
         ox, oy, scale = self.canvas_geometry()
         model_x, model_y = (event.x-ox)/scale, (event.y-oy)/scale
         direction = 1 if getattr(event, 'num', None) == 4 or getattr(event, 'delta', 0) > 0 else -1
-        new_scale = max(0.001, min(200/2.54 * 20, scale * (1.2 if direction > 0 else 1/1.2)))
+        new_scale = max(0.001, min(PIXELS_PER_CM * 20, scale * (1.2 if direction > 0 else 1/1.2)))
         width, height = self.dimensions
         cw, ch = self.area.winfo_width(), self.area.winfo_height()
         self.zoom = new_scale
@@ -1005,7 +1082,7 @@ class App:
             if index == exclude or obj.get('shape_id') in self.invalid_contours or obj['type'] not in ('rectangle', 'circle'):
                 continue
             distance = self.boundary_distance(obj, x, y, ox, oy, scale)
-            tolerance = max(7, obj.get('thickness',2)*scale/(200/2.54)/2 + 3)
+            tolerance = max(7, obj.get('thickness',2)*scale/(PIXELS_PER_CM)/2 + 3)
             if distance <= tolerance and distance < best_distance:
                 best, best_distance = index, distance
         return best if best is not None else self.hit_object(x, y, closed_only=True, exclude=exclude, prefer_outline=False)
@@ -1076,7 +1153,7 @@ class App:
         if hasattr(self,'stats_warning') and self.stats_warning.winfo_exists():
             if self.invalid_contours:
                 self.stats_warning.configure(text=f'Не помещается контуров: {len(self.invalid_contours)}')
-                self.stats_warning.pack(anchor='e')
+                self.stats_warning.pack(side='left', padx=(8, 0))
             else:
                 self.stats_warning.pack_forget()
         if self.selected is None or not 0 <= self.selected < len(self.objects) or self.objects[self.selected].get('shape_id') in self.invalid_contours:
@@ -1103,31 +1180,22 @@ class App:
             x1, y1, x2, y2 = ox+x1*scale, oy+y1*scale, ox+x2*scale, oy+y2*scale
             cx, cy = (x1+x2)/2, (y1+y2)/2
             angle = obj.get('angle', 0)
-            stroke = max(obj.get('thickness', 2)*scale/(200/2.54), 0.5)
+            stroke = max(obj.get('thickness', 2)*scale/(PIXELS_PER_CM), 0.5)
             color = obj.get('color', '#808080')
             selected = index == self.selected
             if obj['type'] == 'line':
                 points = [*self.rotate_point(x1, y1, cx, cy, angle), *self.rotate_point(x2, y2, cx, cy, angle)]
                 area.create_line(*points, fill=color, width=stroke)
                 if selected:
-                    # Draw the selection around the stroke, leaving its color intact.
-                    ax, ay, bx, by = points
-                    dx, dy = bx-ax, by-ay
-                    length = math.hypot(dx, dy)
-                    if length:
-                        nx, ny = -dy/length, dx/length
-                        offset = stroke/2 + 2
-                        for side in (-1, 1):
-                            area.create_line(ax+side*nx*offset, ay+side*ny*offset,
-                                             bx+side*nx*offset, by+side*ny*offset,
-                                             fill='#3b82f6', width=1, dash=(4, 4))
+                    # Highlight the nominal centreline without changing the model stroke.
+                    area.create_line(*points, fill='#3b82f6', width=2)
             elif obj['type'] == 'circle':
                 left, right = sorted((x1, x2)); top, bottom = sorted((y1, y2))
                 delta = (stroke/2) * {'inside': 1, 'outside': -1, 'center': 0}.get(obj.get('direction'), 1)
                 if delta > 0: delta = min(delta, (right-left)/2, (bottom-top)/2)
                 area.create_oval(left+delta, top+delta, right-delta, bottom-delta, outline=color, width=stroke)
                 if selected:
-                    area.create_oval(left, top, right, bottom, outline='#3b82f6', dash=(4, 4), width=1)
+                    area.create_oval(left, top, right, bottom, outline='#3b82f6', width=2)
             else:
                 left, right = sorted((x1, x2)); top, bottom = sorted((y1, y2))
                 delta = (stroke/2) * {'inside': 1, 'outside': -1, 'center': 0}.get(obj.get('direction'), 1)
@@ -1148,7 +1216,7 @@ class App:
                     area.create_polygon(*points, fill='', outline=color, width=stroke, joinstyle='miter')
                 if selected and self.tool != 'fillet':
                     points = rectangle_points(0)
-                    area.create_polygon(*points, fill='', outline='#3b82f6', dash=(4, 4), width=1)
+                    area.create_polygon(*points, fill='', outline='#3b82f6', width=2)
 
         # Overlay handles last so other outlines cannot obscure the clickable points.
         for index, obj in enumerate(self.objects):
@@ -1181,7 +1249,7 @@ class App:
                     distance = segment_distance(x,y,*handles)
                 else:
                     distance = self.boundary_distance(obj,x,y,ox,oy,scale)
-                tolerance = max(7,obj.get('thickness',2)*scale/(200/2.54)/2+3)
+                tolerance = max(7,obj.get('thickness',2)*scale/(PIXELS_PER_CM)/2+3)
                 if distance <= tolerance and distance < best_distance:
                     best, best_distance = index, distance
             if best is not None: return best
@@ -1191,7 +1259,7 @@ class App:
             if closed_only and obj['type'] == 'line':
                 continue
             if obj['type'] in ('rectangle', 'circle') and obj.get('direction') == 'center' and obj.get('template') not in TEMPLATES:
-                tolerance = max(7, obj.get('thickness',2)*scale/(200/2.54)/2 + 3)
+                tolerance = max(7, obj.get('thickness',2)*scale/(PIXELS_PER_CM)/2 + 3)
                 if self.boundary_distance(obj, x, y, ox, oy, scale) <= tolerance:
                     # Filled-area hit testing would make an outer contour hide its source.
                     return index
@@ -1202,7 +1270,7 @@ class App:
             if obj['type'] == 'line':
                 dx, dy = x2-x1, y2-y1
                 t = max(0, min(1, ((px-x1)*dx+(py-y1)*dy)/(dx*dx+dy*dy))) if dx or dy else 0
-                tolerance = max(7, obj.get('thickness', 2)*scale/(200/2.54)/2 + 3)
+                tolerance = max(7, obj.get('thickness', 2)*scale/(PIXELS_PER_CM)/2 + 3)
                 hit = math.hypot(px-(x1+t*dx), py-(y1+t*dy)) <= tolerance
             elif obj['type'] == 'rectangle':
                 left, right = sorted((x1, x2)); top, bottom = sorted((y1, y2))
