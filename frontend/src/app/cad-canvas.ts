@@ -114,10 +114,12 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     const position=this.viewport.toModel(start)[axis==='x' ? 0 : 1];
     const initial=index===null ? position : doc.guides?.[index]?.position_cm;
     if (initial===undefined) return;
+    // A single click only selects a guide. Keep an already-open editor for
+    // this same selection, but never open a closed editor on pointer-down.
+    const keepEditor=index!==null&&!event.ctrlKey&&this.store.selectedGuide()===index&&
+      !!this.offsetEditor&&this.offsetEditor.id===doc.guides?.[index]?.guide_id&&!this.guideBox.nativeElement.hidden;
+    if(!keepEditor)this.hideGuideOffset();
     if (index!==null) this.store.selectGuide(index);
-    this.offsetEditor=null;
-    if(index!==null&&!event.ctrlKey)this.refreshSelectedGuideOffset(event,true);
-    else this.hideGuideOffset();
     this.guideDrag={pointerId:event.pointerId,capture,index,guide:{axis,position_cm:initial},initial,start,moved:false,
       duplicate:index!==null&&event.ctrlKey,manual:false,direction:index!==null&&!event.ctrlKey&&initial<(guideReference(doc.guides![index],doc.guides!)??initial)?-1:1,valid:true};
     capture.setPointerCapture(event.pointerId);
@@ -169,7 +171,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     }
   }
 
-  /** Keep the offset editor attached to the selected copy, not the mouse capture. */
+  /** Refresh an open editor; force is reserved for an explicit open/commit gesture. */
   private refreshSelectedGuideOffset(event?:MouseEvent,force=false):void {
     if(this.guideDrag||!this.guideBox)return;
     const guides=this.store.document()?.guides??[],index=this.store.selectedGuide(),guide=index===null?undefined:guides[index];
@@ -177,6 +179,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     if(!guide?.guide_id||origin===null||this.store.guideLayer().hidden){this.hideGuideOffset();return;}
     const input=this.guideInput.nativeElement,box=this.guideBox.nativeElement;
     const changed=this.offsetEditor?.id!==guide.guide_id||box.hidden;
+    if(changed&&!force){this.hideGuideOffset();return;}
     input.readOnly=!this.store.guidesEditable();
     if(changed||force||this.offsetEditor?.origin!==origin||this.offsetEditor?.position!==guide.position_cm){
       const rect=this.canvas.nativeElement.getBoundingClientRect();
@@ -248,19 +251,25 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
       event.preventDefault();
       const drag=this.guideDrag;
       if(drag&&drag.valid){
-        if(drag.duplicate)this.commitGuideDuplicate();
-        else if(drag.index!==null)this.store.setGuide(drag.index,drag.guide);
-        this.cancelGuide();
+        let open=false;
+        if(drag.duplicate)open=this.commitGuideDuplicate();
+        else if(drag.index!==null){
+          open=this.dragReference(drag)!==null;
+          this.store.setGuide(drag.index,drag.guide);
+        }
+        this.cancelGuide(undefined,open);
       }else if(!drag){
         this.finishOffsetInput();this.refreshSelectedGuideOffset(undefined,true);
       }
     }
   }
 
-  private commitGuideDuplicate():void {
+  private commitGuideDuplicate():boolean {
     const drag=this.guideDrag;
-    if(drag?.duplicate&&drag.valid&&drag.moved&&drag.index!==null&&Math.abs(drag.guide.position_cm-drag.initial)>1e-8)
-      this.store.duplicateGuide(drag.index,drag.guide.position_cm);
+    if(!drag?.duplicate||!drag.valid||!drag.moved||drag.index===null||Math.abs(drag.guide.position_cm-drag.initial)<=1e-8)return false;
+    const count=this.store.document()?.guides?.length??0;
+    this.store.duplicateGuide(drag.index,drag.guide.position_cm);
+    return (this.store.document()?.guides?.length??0)>count;
   }
 
   finishGuide(event: PointerEvent): void {
@@ -270,23 +279,30 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     if (!this.guideDrag || !drag.moved) {this.cancelGuide(event);return;}
     const [x,y]=this.screen(event), canvas=this.canvas.nativeElement;
     const inside=x>=0 && y>=0 && x<canvas.clientWidth && y<canvas.clientHeight;
-    if(drag.duplicate){if(inside)this.commitGuideDuplicate();}
-    else if (inside && drag.valid) this.store.setGuide(drag.index,drag.guide);
+    let open=false;
+    if(drag.duplicate){if(inside)open=this.commitGuideDuplicate();}
+    else if (inside && drag.valid) {
+      open=drag.index!==null&&this.dragReference(drag)!==null;
+      this.store.setGuide(drag.index,drag.guide);
+    }
     else if (drag.index!==null) {
       const ruler=drag.guide.axis==='x' ? this.vertical.nativeElement : this.horizontal.nativeElement;
       const rect=ruler.getBoundingClientRect();
       if (event.clientX>=rect.left && event.clientX<=rect.right &&
           event.clientY>=rect.top && event.clientY<=rect.bottom) this.store.setGuide(drag.index,null);
     }
-    this.cancelGuide(event);
+    this.cancelGuide(event,open);
   }
 
-  cancelGuide(event?: PointerEvent): void {
+  cancelGuide(event?: PointerEvent,open=false): void {
     const drag=this.guideDrag;
     if (!drag || (event && drag.pointerId!==event.pointerId)) return;
     this.guideDrag=null;
     if (drag.capture.hasPointerCapture(drag.pointerId)) drag.capture.releasePointerCapture(drag.pointerId);
-    this.refreshSelectedGuideOffset(event,true);
+    const index=this.store.selectedGuide(),selected=index===null?undefined:this.store.document()?.guides?.[index];
+    const keepExisting=!!this.offsetEditor&&selected?.guide_id===this.offsetEditor.id&&!this.guideBox.nativeElement.hidden;
+    if(open||keepExisting)this.refreshSelectedGuideOffset(event,open||drag.moved);
+    else this.hideGuideOffset();
     this.schedule();
   }
 
@@ -298,7 +314,10 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
       const index=hitGuide(doc?.guides ?? [],model,6/this.viewport.scale);
       if (doc && index!==null && guideHasPriority(index,this.store.hasSelectableShape(model,8/this.viewport.scale),event.ctrlKey,event.altKey,event.shiftKey)) {
         if (this.store.guidesEditable()) this.startGuide(event,doc.guides![index].axis,index);
-        else this.store.selectGuide(index);
+        else {
+          if(this.store.selectedGuide()!==index)this.hideGuideOffset();
+          this.store.selectGuide(index);
+        }
         return;
       }
     }
@@ -322,7 +341,13 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
   doubleClick(event: MouseEvent): void {
     if (event.button!==0 || this.store.tool()!=='cursor' || this.activePointer!==null || this.guideDrag) return;
     event.preventDefault();
-    this.store.addVertex(this.viewport.toModel(this.screen(event)),8/this.viewport.scale);
+    const model=this.viewport.toModel(this.screen(event)),index=this.store.selectedGuide();
+    if(index!==null&&!this.store.guideLayer().hidden&&
+       hitGuide(this.store.document()?.guides??[],model,6/this.viewport.scale)===index){
+      this.refreshSelectedGuideOffset(event,true);
+      return;
+    }
+    this.store.addVertex(model,8/this.viewport.scale);
   }
 
   private updateMarquee(point: Point): void {
