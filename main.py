@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, colorchooser
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+APP_ICON = os.path.join(APP_DIR, 'LeatherCAD-app.ico')
 DATA_DIR = os.path.abspath(os.environ.get('LEATHERCAD_DATA_DIR', APP_DIR))
 PREFS = os.path.join(DATA_DIR, 'settings.json')
 RECENTS = os.path.join(DATA_DIR, 'recent_projects.json')
@@ -136,7 +137,10 @@ class App:
         root.bind('<F11>', self.toggle_fullscreen)
         root.bind('<Map>', self.on_window_map, add='+')
         root.minsize(600, 400)
-        try: root.iconbitmap(os.path.join(APP_DIR, 'LeatherCad.ico'))
+        try:
+            if os.name == 'nt':
+                root.iconbitmap(default=APP_ICON)
+            root.iconbitmap(APP_ICON)
         except tk.TclError: pass
         self.theme = 'dark'
         try:
@@ -1786,7 +1790,19 @@ class App:
         self.recalculate_contours()
         self.render()
 
+def configure_windows_app_id():
+    # Keep taskbar grouping tied to LeatherCAD instead of pythonw.exe.
+    if os.name == 'nt':
+        import ctypes
+        set_id = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+        set_id.argtypes = [ctypes.c_wchar_p]
+        set_id.restype = ctypes.c_long
+        return set_id('White29.LeatherCAD') == 0
+    return False
+
+
 if __name__ == '__main__':
+    configure_windows_app_id()
     root = tk.Tk()
     App(root)
     root.mainloop()

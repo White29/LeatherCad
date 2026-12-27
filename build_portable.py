@@ -94,6 +94,19 @@ try:
     spec.loader.exec_module(m)
     a = m.App(root)
     assert root.title() == "LeatherCAD"
+    assert Path(m.APP_ICON).resolve() == (p / "LeatherCAD-app.ico").resolve()
+    # Tk does not return the path of a Windows file icon on iconbitmap().
+    # Ask the native top-level window for its icon handle after mapping.
+    from ctypes import wintypes
+    root.deiconify()
+    root.update_idletasks()
+    user32 = ctypes.windll.user32
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.SendMessageW.restype = ctypes.c_ssize_t
+    hwnd = user32.GetAncestor(root.winfo_id(), 2)
+    assert hwnd and user32.SendMessageW(hwnd, 0x7f, 1, 0), "No native window icon"
     root.withdraw()
     a.dimensions = (20, 15)
     a.objects = [m.make_template("card", 10, 7)]
@@ -154,10 +167,10 @@ def build(check=False):
         subprocess.run(
             [str(csc), "/nologo", "/target:winexe", "/platform:x64",
              "/reference:System.Windows.Forms.dll", f"/out:{launcher}",
-             f"/win32icon:{ROOT / 'LeatherCad.ico'}", str(ROOT / "launcher.cs")],
+             f"/win32icon:{ROOT / 'LeatherCAD-app.ico'}", str(ROOT / "launcher.cs")],
             check=True,
         )
-        sources = {n: ROOT / n for n in ("main.py", "README.md", "LeatherCad.ico")}
+        sources = {n: ROOT / n for n in ("main.py", "README.md", "LeatherCAD-app.ico")}
         sources["LeatherCAD.exe"] = launcher
         archive = tmp / NAME
         prefix = "LeatherCad-portable/"
@@ -178,6 +191,7 @@ def build(check=False):
             assert prefix + "runtime/pythonw.exe" in z.namelist()
             assert prefix + "runtime/python39.zip" in z.namelist()
             assert prefix + "LeatherCAD.exe" in z.namelist()
+            assert z.read(prefix + "LeatherCAD-app.ico") == (ROOT / "LeatherCAD-app.ico").read_bytes()
             assert not any(n.endswith((".lcad", ".leathercad", "/settings.json",
                                        "/recent_projects.json")) for n in z.namelist())
             print(f"Verified {len(z.namelist())} files; {archive.stat().st_size} bytes", flush=True)

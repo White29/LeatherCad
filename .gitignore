@@ -6,7 +6,7 @@ recent_projects.json
 # Current portable build: allow only application and compact runtime files.
 /LeatherCad-portable/*
 !/LeatherCad-portable/LeatherCAD.exe
-!/LeatherCad-portable/LeatherCad.ico
+!/LeatherCad-portable/LeatherCAD-app.ico
 !/LeatherCad-portable/main.py
 !/LeatherCad-portable/README.md
 !/LeatherCad-portable/runtime/
