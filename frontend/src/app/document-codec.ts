@@ -32,7 +32,7 @@ export function decodeDocument(text: string): CadDocument {
   const objects=raw['objects'].map((entry: unknown): Shape=>{
     const obj=record(entry);
     checkFields(obj,['type','coords','color','thickness','direction','angle','radii_cm','template',
-      'shape_id','source_id','offset_mm','offset_outward']);
+      'shape_id','source_id','offset_mm','offset_outward','layer_id','layer_hidden','layer_locked']);
     const type=oneOf<ShapeType>(obj['type'],['rectangle','circle','line']);
     const c=obj['coords'];
     if (!Array.isArray(c) || c.length!==4) throw new Error('Некорректные координаты');
@@ -42,6 +42,16 @@ export function decodeDocument(text: string): CadDocument {
     const shape: Shape={type,coords,color,thickness:number(obj['thickness'] ?? 2,0.000001,100000),
       direction:oneOf<Direction>(obj['direction'] ?? 'inside',['inside','outside','center']),
       angle:((number(obj['angle'] ?? 0,-1e9,1e9)%360)+360)%360};
+    if (obj['layer_id'] !== undefined) {
+      const id=number(obj['layer_id'],1,Number.MAX_SAFE_INTEGER);
+      if (!Number.isSafeInteger(id)) throw new Error('Некорректный номер слоя');
+      shape.layer_id=id;
+    }
+    for (const key of ['layer_hidden','layer_locked'] as const) {
+      if (obj[key] === undefined) continue;
+      if (typeof obj[key] !== 'boolean') throw new Error('Некорректное состояние слоя');
+      shape[key]=obj[key];
+    }
     if (obj['radii_cm'] !== undefined && type === 'rectangle') {
       const radii=obj['radii_cm'];
       if (!Array.isArray(radii) || radii.length!==4) throw new Error('Некорректные радиусы');
@@ -66,7 +76,12 @@ export function decodeDocument(text: string): CadDocument {
     return shape;
   });
   const byId=new Map<string,Shape>();
+  const layerIds=new Set<number>();
   for (const shape of objects) {
+    if (shape.layer_id !== undefined) {
+      if (layerIds.has(shape.layer_id)) throw new Error('Повторяющийся номер слоя');
+      layerIds.add(shape.layer_id);
+    }
     if (!shape.shape_id) continue;
     if (byId.has(shape.shape_id)) throw new Error('Повторяющийся идентификатор');
     byId.set(shape.shape_id,shape);

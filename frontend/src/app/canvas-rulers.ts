@@ -55,30 +55,35 @@ export function drawRuler(canvas: HTMLCanvasElement, ticks: RulerTick[], vertica
 }
 
 export function drawSheet(ctx: CanvasRenderingContext2D, width: number, height: number,
-  origin: Point, sheetSize: Point, xTicks: RulerTick[], yTicks: RulerTick[], colours: Colours): void {
+  origin: Point, sheetSize: Point, xTicks: RulerTick[], yTicks: RulerTick[], colours: Colours,
+  showGrid: boolean): void {
   const [left, top] = origin, [sheetWidth, sheetHeight] = sheetSize;
   ctx.fillStyle = colours.desk;
   ctx.fillRect(0, 0, width, height);
   ctx.fillStyle = colours.sheet;
   ctx.fillRect(left, top, sheetWidth, sheetHeight);
 
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(left, top, sheetWidth, sheetHeight);
-  ctx.clip();
-  ctx.fillStyle = colours.grid;
-  for (const tick of xTicks) {
-    if (tick.level === 'major') ctx.fillRect(Math.round(tick.position), 0, 1, height);
+  if (showGrid) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, top, sheetWidth, sheetHeight);
+    ctx.clip();
+    ctx.fillStyle = colours.grid;
+    for (const tick of xTicks) {
+      if (tick.level === 'major') ctx.fillRect(Math.round(tick.position), 0, 1, height);
+    }
+    for (const tick of yTicks) {
+      if (tick.level === 'major') ctx.fillRect(0, Math.round(tick.position), width, 1);
+    }
+    ctx.restore();
   }
-  for (const tick of yTicks) {
-    if (tick.level === 'major') ctx.fillRect(0, Math.round(tick.position), width, 1);
-  }
-  ctx.restore();
 
   ctx.strokeStyle = colours.border;
   ctx.lineWidth = 1;
   ctx.strokeRect(left, top, sheetWidth, sheetHeight);
-  ctx.fillStyle = colours.guide;
-  ctx.fillRect(Math.round(left), 0, 1, height);
-  ctx.fillRect(0, Math.round(top), width, 1);
+  if (showGrid) {
+    ctx.fillStyle = colours.guide;
+    ctx.fillRect(Math.round(left), 0, 1, height);
+    ctx.fillRect(0, Math.round(top), width, 1);
+  }
 }

@@ -1,7 +1,7 @@
 import {AfterViewInit, Component, ElementRef, OnDestroy, ViewChild, effect, inject} from '@angular/core';
 import {EditorStore} from './editor-store';
 import {Shape} from './document';
-import {Point, bounds, center, corners, lineEnds} from './geometry';
+import {Point, bounds, center, corners, lineEnds, strokePlacement} from './geometry';
 import {CadViewport, PIXELS_PER_CM, rulerTicks} from './cad-viewport';
 import {drawingColours, drawingContext, drawRuler, drawSheet} from './canvas-rulers';
 
@@ -45,6 +45,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
   constructor() {
     effect(() => {
       this.store.document(); this.store.selected(); this.store.tool(); this.store.invalid(); this.store.theme();
+      this.store.gridVisible();
       this.schedule();
     });
   }
@@ -130,23 +131,25 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     const {colours} = this.palette;
     drawRuler(this.horizontal.nativeElement, xTicks, false, colours);
     drawRuler(this.vertical.nativeElement, yTicks, true, colours);
-    drawSheet(ctx, width, height, origin, [doc.width_cm * scale, doc.height_cm * scale], xTicks, yTicks, colours);
+    drawSheet(ctx, width, height, origin, [doc.width_cm * scale, doc.height_cm * scale],
+      xTicks, yTicks, colours, this.store.gridVisible());
     ctx.translate(...origin);
     ctx.scale(scale, scale);
     const selected=this.store.selected(), invalid=this.store.invalid();
     doc.objects.forEach((s,i)=>{
-      if (!invalid.has(s.shape_id ?? '')) this.paint(ctx,s,i===selected,colours.selection);
+      if (!s.layer_hidden && !invalid.has(s.shape_id ?? '')) this.paint(ctx,s,i===selected,colours.selection);
     });
     doc.objects.forEach((s,i)=>{
-      if (s.source_id || s.template || invalid.has(s.shape_id ?? '')) return;
+      if (s.layer_hidden || s.layer_locked || s.source_id || s.template || invalid.has(s.shape_id ?? '')) return;
       let handles: Point[]=[];
       if (this.store.tool()==='fillet' && s.type==='rectangle') handles=corners(s);
       else if (this.store.tool()==='cursor' && i===selected) {
         handles=s.type==='rectangle' ? corners(s) : s.type==='line' ? lineEnds(s) : [];
       }
-      handles.forEach(([x,y])=>{
+      handles.forEach(([x,y], cornerIndex)=>{
         ctx.beginPath(); ctx.arc(x,y,5/this.viewport.scale,0,Math.PI*2);
-        ctx.fillStyle=colours.sheet; ctx.fill();
+        const rounded = this.store.tool()==='fillet' && (s.radii_cm?.[cornerIndex] ?? 0)>0;
+        ctx.fillStyle=rounded ? colours.selection : colours.sheet; ctx.fill();
         ctx.strokeStyle=colours.selection; ctx.lineWidth=2/this.viewport.scale; ctx.stroke();
       });
     });
@@ -155,7 +158,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     const [l,t,r,b]=bounds(s.coords), [cx,cy]=center(s.coords);
     ctx.save();
     ctx.translate(cx,cy); ctx.rotate(s.angle*Math.PI/180); ctx.translate(-cx,-cy);
-    const stroke=s.thickness/PIXELS_PER_CM;
+    const stroke=strokePlacement(s,s.thickness/PIXELS_PER_CM);
     const path=(inset: number)=>{
       ctx.beginPath();
       if (s.type==='line') {
@@ -169,10 +172,11 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
         }
       }
     };
-    const inset=s.type==='line' || s.template ? 0 : s.direction==='inside' ? stroke/2 : s.direction==='outside' ? -stroke/2 : 0;
-    path(Math.min(inset,(r-l)/2,(b-t)/2));
+    path(stroke.inset);
     if (s.template) {ctx.fillStyle=s.color; ctx.fill();}
-    ctx.strokeStyle=s.color; ctx.lineWidth=stroke; ctx.stroke();
+    if (stroke.width>0) {
+      ctx.strokeStyle=s.color; ctx.lineWidth=stroke.width; ctx.stroke();
+    }
     if (selected && this.store.tool()!=='fillet') {
       path(0); ctx.strokeStyle=selectionColour; ctx.lineWidth=2/this.viewport.scale; ctx.stroke();
     }

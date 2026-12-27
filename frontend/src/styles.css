@@ -260,6 +260,40 @@ input[type=color] { padding: 3px 5px; cursor: pointer; }
   margin: 2px 0 12px; padding: 8px 0; border-block: 1px solid var(--rule); font-variant-numeric: tabular-nums; }
 .measurement span, .template-option small { color: var(--muted); font-size: 12px; }
 .measurement strong { font-size: 13px; font-weight: 600; }
+.parameter-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 12px;
+  min-height: 42px;
+  padding: 4px 10px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--rule);
+}
+.parameter-title, .parameter-bar h2 { flex: none; white-space: nowrap; margin: 0; }
+.parameter-title { color: var(--muted); font-size: 11px; }
+.parameter-bar h2 { font-size: 13px; }
+.parameter-bar label { flex: none; flex-direction: row; align-items: center; gap: 6px; margin: 0; white-space: nowrap; }
+.parameter-bar input { width: 75px; }
+.parameter-bar select { width: 100px; }
+.parameter-bar input[type=color] { width: 34px; }
+.parameter-bar p { flex: none; margin: 0; font-size: 12px; }
+.parameter-bar .measurement { flex: none; margin: 0; padding: 3px 8px; border-block: 0; border-inline-start: 1px solid var(--rule); white-space: nowrap; }
+.layers-panel { flex: none; width: clamp(196px, 17vw, 232px); min-height: 0; overflow: auto; border-left: 1px solid var(--rule); }
+.layers-heading { display: flex; align-items: center; justify-content: space-between; padding: 12px; border-bottom: 1px solid var(--rule); }
+.layers-heading h2 { margin: 0; }
+.layers-heading span, .layers-empty { color: var(--muted); font-size: 12px; }
+.layers-empty { padding: 12px; }
+.layers-list { display: grid; }
+.layer-row { display: flex; align-items: center; gap: 2px; padding: 3px 5px; border-bottom: 1px solid var(--rule); }
+.layer-row.layer-selected { background: var(--active-bg); }
+.layer-name, .layer-flag { border-color: transparent; background: transparent; }
+.layer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; padding: 5px 3px; }
+.layer-flag { padding: 4px; --icon-size: 16px; }
+.layer-flag[aria-pressed=false] { color: var(--muted); opacity: .55; }
+.layer-flag[title="Показать или скрыть слой"][aria-pressed=true],
+.layer-flag[title="Заблокировать или разблокировать слой"][aria-pressed=true] { color: var(--accent); opacity: 1; }
+.layer-hidden .layer-name { color: var(--muted); }
 .warning { color: var(--danger); }
 .wide { width: 100%; margin-top: 8px; }
 
@@ -267,6 +301,10 @@ input[type=color] { padding: 3px 5px; cursor: pointer; }
 .dialog { width: min(340px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; padding: 20px;
   border: 1px solid var(--rule); border-radius: 5px; background: var(--panel); box-shadow: 0 8px 28px #17233033; }
 .dialog h2 { margin-bottom: 16px; }
+.close-overlay { z-index: 6; }
+.close-dialog { width: min(390px, calc(100vw - 32px)); }
+.close-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.close-actions button { min-width: 90px; padding: 7px 12px; }
 .dialog form .primary { width: 100%; }
 .template-option { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin-bottom: 6px; }
 .error { position: fixed; bottom: 34px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 24px);
@@ -277,12 +315,14 @@ input[type=color] { padding: 3px 5px; cursor: pointer; }
   .shell { --rail-width: 50px; }
   .tools { padding-inline: 4px; }
   .inspector { width: 184px; padding: 10px 12px; }
+  .layers-panel { width: 184px; }
   .status span + span { display: none; }
 }
 @media (max-width: 620px) {
-  .workarea { display: grid; grid-template: minmax(0, 1fr) minmax(105px, 30%) / var(--rail-width) minmax(0, 1fr); }
-  .tools { grid-row: 1 / 3; width: auto; }
+  .workarea { display: flex; }
+  .tools { width: var(--rail-width); }
   .inspector { width: auto; border-left: 0; border-top: 1px solid var(--rule); }
+  .layers-panel { width: 145px; }
   .brand { display: none; }
   .theme { margin-left: auto; }
   .topbar, .object-bar { padding-inline: 5px; }

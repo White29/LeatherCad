@@ -63,45 +63,15 @@
 
   <div class="object-bar" role="group" aria-labelledby="object-group">
     <span class="object-label" id="object-group">Объект</span>
-    <button class="bar-button" [attr.aria-pressed]="store.tool()==='contour'" title="Создать контур по границе фигуры"
-      (click)="store.chooseTool('contour')"><lc-icon name="contour"/>Контур</button>
     <button class="bar-button" [attr.aria-pressed]="store.tool()==='link'" [disabled]="!store.canLink()"
       title="Связать выбранный контур с базовой фигурой" (click)="store.beginLink()"><lc-icon name="link"/>Связать контур</button>
     <button class="bar-button sheet-size" title="Изменить размер холста" (click)="showDialog('resize')"><lc-icon name="resize"/>Размер холста</button>
+    <button class="bar-button" title="Показать или скрыть сетку" [attr.aria-pressed]="store.gridVisible()"
+      (click)="store.gridVisible.set(!store.gridVisible())"><lc-icon name="grid"/>Сетка</button>
   </div>
 
-  <div class="workarea">
-    <aside class="tools" aria-label="Инструменты">
-      <div class="tool-group" role="group" aria-label="Навигация">
-        <button class="rail-button" title="Выбор" aria-label="Выбор" [attr.aria-pressed]="store.tool()==='cursor'"
-          (click)="store.chooseTool('cursor')"><lc-icon name="cursor"/></button>
-        <button class="rail-button" title="Вписать холст в окно" aria-label="Вписать холст в окно"
-          (click)="view.resetView()"><lc-icon name="fit"/></button>
-        <button class="rail-button" title="Панорама" aria-label="Панорама" [attr.aria-pressed]="store.tool()==='pan'"
-          (click)="store.chooseTool('pan')"><lc-icon name="pan"/></button>
-      </div>
-      <div class="tool-group" role="group" aria-label="Построение фигур">
-        @for (tool of drawingTools; track tool.id) {
-          <button class="rail-button" [title]="tool.label" [attr.aria-label]="tool.label" [attr.aria-pressed]="store.tool()===tool.id"
-            (click)="store.chooseTool(tool.id)"><lc-icon [name]="tool.id"/></button>
-        }
-      </div>
-      <div class="tool-group" role="group" aria-label="Скругления и шаблоны">
-        <button class="rail-button" title="Скругление" aria-label="Скругление" [attr.aria-pressed]="store.tool()==='fillet'"
-          (click)="store.chooseTool('fillet')"><lc-icon name="fillet"/></button>
-        <button class="rail-button" title="Шаблоны" aria-label="Шаблоны" [attr.aria-pressed]="store.tool()==='template'"
-          (click)="showDialog('templates')"><lc-icon name="template"/></button>
-      </div>
-    </aside>
-    <main class="workspace" aria-label="Рабочая область">
-      <lc-canvas #view></lc-canvas>
-      <footer class="status">
-        <span>{{store.document()?.width_cm}} × {{store.document()?.height_cm}} см</span>
-        <span>Колесо — масштаб · Средняя кнопка — перемещение</span>
-      </footer>
-    </main>
-    <aside class="inspector" aria-label="Параметры">
-      <div class="section-label">Параметры</div>
+  <section class="parameter-bar" aria-label="Параметры">
+      <span class="parameter-title">Параметры</span>
       @if (store.tool()==='pan') {
         <h2>Панорама</h2>
         <p>Потяните холст для перемещения. Колесо меняет масштаб вокруг указателя.</p>
@@ -176,11 +146,76 @@
       }
       @if (store.message()) { <p role="status">{{store.message()}}</p> }
       @if (store.invalid().size) { <p class="warning">Не помещается контуров: {{store.invalid().size}}</p> }
+  </section>
+
+  <div class="workarea">
+    <aside class="tools" aria-label="Инструменты">
+      <div class="tool-group" role="group" aria-label="Навигация">
+        <button class="rail-button" title="Выбор" aria-label="Выбор" [attr.aria-pressed]="store.tool()==='cursor'"
+          (click)="store.chooseTool('cursor')"><lc-icon name="cursor"/></button>
+        <button class="rail-button" title="Вписать холст в окно" aria-label="Вписать холст в окно"
+          (click)="view.resetView()"><lc-icon name="fit"/></button>
+        <button class="rail-button" title="Панорама" aria-label="Панорама" [attr.aria-pressed]="store.tool()==='pan'"
+          (click)="store.chooseTool('pan')"><lc-icon name="pan"/></button>
+      </div>
+      <div class="tool-group" role="group" aria-label="Построение фигур">
+        @for (tool of drawingTools; track tool.id) {
+          <button class="rail-button" [title]="tool.label" [attr.aria-label]="tool.label" [attr.aria-pressed]="store.tool()===tool.id"
+            (click)="store.chooseTool(tool.id)"><lc-icon [name]="tool.id"/></button>
+        }
+      </div>
+      <div class="tool-group" role="group" aria-label="Скругления и шаблоны">
+        <button class="rail-button" title="Скругление" aria-label="Скругление" [attr.aria-pressed]="store.tool()==='fillet'"
+          (click)="store.chooseTool('fillet')"><lc-icon name="fillet"/></button>
+        <button class="rail-button" title="Контур" aria-label="Контур" [attr.aria-pressed]="store.tool()==='contour'"
+          (click)="store.chooseTool('contour')"><lc-icon name="contour"/></button>
+        <button class="rail-button" title="Шаблоны" aria-label="Шаблоны" [attr.aria-pressed]="store.tool()==='template'"
+          (click)="showDialog('templates')"><lc-icon name="template"/></button>
+      </div>
+    </aside>
+    <main class="workspace" aria-label="Рабочая область">
+      <lc-canvas #view></lc-canvas>
+      <footer class="status">
+        <span>{{store.document()?.width_cm}} × {{store.document()?.height_cm}} см</span>
+        <span>Колесо — масштаб · Средняя кнопка — перемещение</span>
+      </footer>
+    </main>
+    <aside class="layers-panel" aria-label="Слои">
+      <header class="layers-heading"><h2>Слои</h2><span>{{store.document()?.objects?.length ?? 0}}</span></header>
+      @if (store.document(); as doc) {
+        @if (doc.objects.length) {
+          <div class="layers-list">
+            @for (shape of doc.objects; track shape.layer_id; let i=$index) {
+              <div class="layer-row" [class.layer-selected]="store.selected()===i" [class.layer-hidden]="shape.layer_hidden">
+                <button class="layer-name" [disabled]="shape.layer_hidden" (click)="store.selectLayer(i)"
+                  [attr.aria-pressed]="store.selected()===i">{{shape.layer_id}}. {{layerLabel(shape)}}</button>
+                <button class="layer-flag" title="Показать или скрыть слой" [attr.aria-label]="'Видимость слоя '+shape.layer_id"
+                  [attr.aria-pressed]="!shape.layer_hidden" (click)="store.toggleLayer(i,'layer_hidden')"><lc-icon name="visible"/></button>
+                <button class="layer-flag" title="Заблокировать или разблокировать слой" [attr.aria-label]="'Блокировка слоя '+shape.layer_id"
+                  [attr.aria-pressed]="!!shape.layer_locked" (click)="store.toggleLayer(i,'layer_locked')"><lc-icon name="lock"/></button>
+              </div>
+            }
+          </div>
+        } @else { <p class="layers-empty">Слои появятся при создании фигур.</p> }
+      }
     </aside>
   </div>
   }
-  @if (error()) {
+  @if (error() && !closePrompt()) {
     <div class="error" role="alert">{{error()}} <button aria-label="Закрыть сообщение" (click)="error.set('')">×</button></div>
+  }
+  @if (closePrompt()) {
+    <div class="overlay close-overlay">
+      <section class="dialog close-dialog" role="alertdialog" aria-modal="true" aria-labelledby="close-title" aria-describedby="close-message">
+        <h2 id="close-title">Внимание!</h2>
+        <p id="close-message">У вас есть несохранённые изменения, при выходе они будут утеряны.</p>
+        @if (error()) { <p class="warning" role="alert">{{error()}}</p> }
+        <div class="close-actions">
+          <button class="primary" autofocus [disabled]="closingSave()" (click)="saveAndClose()">Сохранить</button>
+          <button [disabled]="closingSave()" (click)="closeWithoutSaving()">Закрыть</button>
+        </div>
+      </section>
+    </div>
   }
   @if (dialog(); as kind) {
     <div class="overlay" (click)="dialog.set(null)">

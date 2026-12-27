@@ -3,6 +3,9 @@ export type Direction = 'inside' | 'outside' | 'center';
 export type TemplateKind = 'card' | 'passport' | 'banknote';
 export type Bounds = [number, number, number, number];
 export interface Shape {
+  layer_id?: number;
+  layer_hidden?: boolean;
+  layer_locked?: boolean;
   type: ShapeType;
   coords: Bounds;
   color: string;
@@ -34,7 +37,7 @@ export function newDocument(width: number, height: number): CadDocument {
   return {format: 'LeatherCad', version: 1, width_cm: width, height_cm: height, objects: []};
 }
 export function newShape(type: ShapeType, coords: Bounds): Shape {
-  return {type, coords, color: '#808080', thickness: 2, direction: 'inside', angle: 0};
+  return {type, coords, color: '#808080', thickness: 2, direction: 'center', angle: 0};
 }
 export function templateShape(kind: TemplateKind, x: number, y: number): Shape {
   const t = TEMPLATES[kind];

@@ -4,6 +4,8 @@ export interface RecentProject {
   path: string;
 }
 export interface DesktopBridge {
+  onCloseRequest(callback: () => void): () => void;
+  approveClose(): void;
   open(): Promise<{token: string; name: string; text: string} | null>;
   acceptOpen(token: string): Promise<void>;
   reset(): Promise<void>;

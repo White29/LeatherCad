@@ -2,6 +2,7 @@ import {Injectable, signal, computed} from '@angular/core';
 import {Bounds, CadDocument, Shape, ShapeType, TemplateKind, newDocument, newShape, templateShape, positive} from './document';
 import {Point, bounds, center, corners, lineEnds, rotate, fitRadii, boundaryDistance, offsetShape, updateContours} from './geometry';
 import {decodeDocument} from './document-codec';
+import {normalizeLayers, geometryEditable} from './layers';
 
 export type Tool = 'cursor' | 'pan' | ShapeType | 'fillet' | 'contour' | 'template' | 'link';
 type Gesture = {kind: 'draw' | 'move' | 'resize'; start: Point; original: Shape; before: CadDocument; handle?: number};
@@ -16,16 +17,18 @@ export class EditorStore {
   readonly shape=computed(()=>this.document()?.objects[this.selected() ?? -1] ?? null);
   readonly canLink = computed(() => {
     const shape = this.shape();
-    return !!shape && shape.type !== 'line' && !shape.source_id && !shape.template && shape.direction === 'center';
+    return !!shape && geometryEditable(shape,this.document()?.objects ?? []) &&
+      shape.type !== 'line' && !shape.source_id && !shape.template && shape.direction === 'center';
   });
   readonly invalid=signal<Set<string>>(new Set());
   readonly message=signal('');
   readonly template=signal<TemplateKind>('card');
   readonly filename=signal('Без имени.lcad');
   readonly theme=signal<'dark' | 'light'>('dark');
+  readonly gridVisible=signal(true);
   readonly canUndo=signal(false);
   readonly dirty=signal(false);
-  style: Pick<Shape,'color'|'thickness'|'direction'|'angle'>={color:'#808080',thickness:2,direction:'inside',angle:0};
+  style: Pick<Shape,'color'|'thickness'|'direction'|'angle'>={color:'#808080',thickness:2,direction:'center',angle:0};
   radius=0.5;
   offset=3;
   outward=false;
@@ -41,6 +44,7 @@ export class EditorStore {
     this.replace(decodeDocument(text),name);
   }
   private replace(doc: CadDocument, name: string): void {
+    doc.objects=normalizeLayers(doc.objects);
     this.history=[];
     this.gesture=null;
     this.linkTarget=null;
@@ -54,6 +58,7 @@ export class EditorStore {
     this.message.set('');
   }
   private publish(doc: CadDocument): void {
+    doc.objects=normalizeLayers(doc.objects);
     this.invalid.set(updateContours(doc));
     this.documentState.set({...doc,objects:doc.objects.map(s=>({...s,coords:[...s.coords],radii_cm:s.radii_cm ? [...s.radii_cm] : undefined}))});
   }
@@ -98,14 +103,14 @@ export class EditorStore {
     if (!doc) return -1;
     let best=-1, distance=Infinity;
     doc.objects.forEach((s,i)=>{
-      if (i===exclude || (closed && s.type==='line') || this.invalid().has(s.shape_id ?? '')) return;
+      if (i===exclude || s.layer_hidden || s.layer_locked || (closed && s.type==='line') || this.invalid().has(s.shape_id ?? '')) return;
       const d=boundaryDistance(s,p);
       if (d<=tolerance && d<=distance) {best=i; distance=d;}
     });
     if (best>=0 || closed) return best;
     for (let i=doc.objects.length-1;i>=0;i--) {
       const s=doc.objects[i];
-      if (i===exclude || s.type==='line' || s.source_id || this.invalid().has(s.shape_id ?? '')) continue;
+      if (i===exclude || s.layer_hidden || s.layer_locked || s.type==='line' || s.source_id || this.invalid().has(s.shape_id ?? '')) continue;
       const [x,y]=rotate(p,center(s.coords),-s.angle), [l,t,r,b]=bounds(s.coords);
       if (s.type==='rectangle' && x>=l && x<=r && y>=t && y<=b) return i;
       if (s.type==='circle' && r>l && b>t &&
@@ -123,7 +128,7 @@ export class EditorStore {
     if (tool==='pan') return;
     const hit=this.hit(p,tolerance);
     if (tool==='fillet') {
-      const index=doc.objects.findIndex(s=>s.type==='rectangle' && !s.source_id && !s.template &&
+      const index=doc.objects.findIndex(s=>this.canEdit(s) && s.type==='rectangle' && !s.source_id && !s.template &&
         corners(s).some(q=>Math.hypot(q[0]-p[0],q[1]-p[1])<=tolerance)), s=doc.objects[index];
       if (!s || s.type!=='rectangle' || s.source_id || s.template) return;
       const points=corners(s);
@@ -168,7 +173,7 @@ export class EditorStore {
     }
     if (tool==='cursor') {
       const selected=this.shape();
-      if (selected && !selected.template && !selected.source_id && selected.type!=='circle') {
+      if (selected && this.canEdit(selected) && !selected.template && !selected.source_id && selected.type!=='circle') {
         const handles=selected.type==='rectangle' ? corners(selected) : lineEnds(selected);
         const handle=handles.findIndex(q=>Math.hypot(q[0]-p[0],q[1]-p[1])<=tolerance);
         if (handle>=0) {
@@ -177,7 +182,7 @@ export class EditorStore {
         }
       }
       this.selected.set(hit>=0 ? hit : null);
-      if (hit>=0 && !doc.objects[hit].source_id) {
+      if (hit>=0 && !doc.objects[hit].source_id && this.canEdit(doc.objects[hit])) {
         this.gesture={kind:'move',start:p,original:structuredClone(doc.objects[hit]),before:structuredClone(doc)};
       }
       return;
@@ -251,7 +256,9 @@ export class EditorStore {
     const doc=this.document(), index=this.selected();
     if (!doc || index===null) {Object.assign(this.style,change); return;}
     const s=doc.objects[index];
-    if (!s) return;
+    if (!s || s.layer_hidden || s.layer_locked) return;
+    if (('coords' in change || 'angle' in change || 'radii_cm' in change || 'offset_mm' in change ||
+      'offset_outward' in change) && !this.canEdit(s)) return;
     const before=structuredClone(doc);
     Object.assign(s,change);
     this.publish(doc); this.commit(before);
@@ -280,6 +287,7 @@ export class EditorStore {
     const before=structuredClone(doc);
     const removed=new Set<string>();
     const first=doc.objects[index];
+    if (!this.canEdit(first)) return;
     if (first.shape_id) removed.add(first.shape_id);
     let changed=true;
     while (changed) {
@@ -292,6 +300,23 @@ export class EditorStore {
     }
     doc.objects=doc.objects.filter((s,i)=>i!==index && !removed.has(s.shape_id ?? ''));
     this.selected.set(null);
+    this.publish(doc); this.commit(before);
+  }
+  private canEdit(shape: Shape): boolean {
+    return geometryEditable(shape,this.document()?.objects ?? []);
+  }
+  selectLayer(index: number): void {
+    const shape=this.document()?.objects[index];
+    if (!shape || shape.layer_hidden) return;
+    this.chooseTool('cursor');
+    this.selected.set(index);
+  }
+  toggleLayer(index: number, flag: 'layer_hidden' | 'layer_locked'): void {
+    const doc=this.document(), shape=doc?.objects[index];
+    if (!doc || !shape) return;
+    const before=structuredClone(doc);
+    shape[flag]=!shape[flag];
+    if (this.selected()===index && (shape.layer_hidden || shape.layer_locked)) this.selected.set(null);
     this.publish(doc); this.commit(before);
   }
   private completeLink(p: Point,tolerance: number): void {

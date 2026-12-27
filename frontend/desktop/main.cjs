@@ -11,6 +11,8 @@ protocol.registerSchemesAsPrivileged([
 let currentPath = null;
 let pendingOpen = null;
 let mainWindow;
+let closeHandlerReady = false;
+let closeApproved = false;
 let recentProjects;
 let recentWrites = Promise.resolve();
 
@@ -50,6 +52,11 @@ async function readProject(filePath) {
 }
 
 function registerFileCommands() {
+  ipcMain.on('window:close-handler-ready', () => { closeHandlerReady = true; });
+  ipcMain.on('window:approve-close', () => {
+    closeApproved = true;
+    mainWindow?.close();
+  });
   ipcMain.handle('document:open', async () => {
     const result = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile'],
@@ -95,7 +102,12 @@ function registerFileCommands() {
 }
 
 function createWindow() {
+  closeHandlerReady = false;
+  closeApproved = false;
   mainWindow = new BrowserWindow({
+    icon: app.isPackaged
+      ? path.join(process.resourcesPath, 'LeatherCad.ico')
+      : path.resolve(__dirname, '..', '..', 'LeatherCad.ico'),
     width: 1400,
     height: 900,
     autoHideMenuBar: true,
@@ -111,22 +123,19 @@ function createWindow() {
   mainWindow.setMenu(null);
   mainWindow.maximize();
   mainWindow.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
+  mainWindow.webContents.on('render-process-gone', () => { closeHandlerReady = false; });
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
-  mainWindow.webContents.on('will-prevent-unload', event => {
-    const answer = dialog.showMessageBoxSync(mainWindow, {
-      type: 'question',
-      buttons: ['Остаться', 'Закрыть без сохранения'],
-      defaultId: 0,
-      cancelId: 0,
-      message: 'В проекте есть несохранённые изменения.'
-    });
-    if (answer === 1) event.preventDefault();
+  mainWindow.on('close', event => {
+    if (closeApproved || !closeHandlerReady) return;
+    event.preventDefault();
+    mainWindow.webContents.send('window:close-request');
   });
   mainWindow.loadURL('leathercad://app/')
     .catch(error => console.error('Не удалось открыть интерфейс', error));
 }
 
 app.whenReady().then(() => {
+  if (process.platform === 'win32') app.setAppUserModelId('org.leathercad.editor');
   const root = path.resolve(__dirname, '..', 'dist', 'leathercad', 'browser');
   protocol.handle('leathercad', request => {
     const url = new URL(request.url);

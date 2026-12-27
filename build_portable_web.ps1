@@ -43,4 +43,23 @@ Get-ChildItem -LiteralPath $bundle -Force | ForEach-Object {
     }
 }
 Assert-PortableWebBundle $portable 'LeatherCAD.exe'
+if ($env:OS -eq 'Windows_NT') {
+    try {
+        if (-not ('LeatherCadShellNotify' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class LeatherCadShellNotify {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern void SHChangeNotify(int eventId, uint flags, string item, IntPtr other);
+}
+'@
+        }
+        # Notify Explorer that the executable and its icon resources changed.
+        [LeatherCadShellNotify]::SHChangeNotify(0x00002000, 0x0005,
+            (Join-Path $portable 'LeatherCAD.exe'), [IntPtr]::Zero)
+    } catch {
+        Write-Warning "Не удалось обновить значок в Проводнике: $_"
+    }
+}
 Write-Output "Portable application: $(Join-Path $portable 'LeatherCAD.exe')"

@@ -4,15 +4,19 @@
   "private": true,
   "main": "desktop/main.cjs",
   "scripts": {
+    "prestart": "node sync-icon.cjs",
+    "prebuild": "node sync-icon.cjs",
     "start": "ng serve --host 127.0.0.1",
     "build": "ng build",
-    "contracts": "tsc --module commonjs --target es2022 --strict --skipLibCheck --outDir .contract-build src/app/document.ts src/app/document-codec.ts src/app/geometry.ts src/app/cad-viewport.ts && node --test contracts/document-contract.cjs contracts/viewport-contract.cjs",
+    "contracts": "tsc --module commonjs --target es2022 --strict --skipLibCheck --outDir .contract-build src/app/document.ts src/app/document-codec.ts src/app/geometry.ts src/app/cad-viewport.ts src/app/layers.ts && node --test contracts/document-contract.cjs contracts/viewport-contract.cjs contracts/layers-contract.cjs",
     "desktop": "npm run build && electron .",
     "package": "npm run build && electron-builder"
   },
   "build": {
     "appId": "org.leathercad.editor",
     "productName": "LeatherCad",
+    "win": {"icon": "../LeatherCad.ico"},
+    "extraResources": [{"from": "../LeatherCad.ico", "to": "LeatherCad.ico"}],
     "electronDist": "node_modules/electron/dist",
     "directories": {"output": "release"},
     "files": ["dist/leathercad/browser/**/*", "desktop/**/*", "package.json"]

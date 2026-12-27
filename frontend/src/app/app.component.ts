@@ -6,6 +6,7 @@ import {Direction, Shape, TemplateKind, TEMPLATES, positive} from './document';
 import {bounds, lengthCm} from './geometry';
 import {RecentProject} from './desktop-bridge';
 import {decodeDocument, encodeDocument} from './document-codec';
+import {layerLabel} from './layers';
 
 @Component({
   selector:'lc-app',
@@ -19,6 +20,7 @@ export class AppComponent {
   readonly settingsOpen=signal(false);
   readonly recentProjects=signal<RecentProject[]>([]);
   readonly store=inject(EditorStore);
+  readonly layerLabel=layerLabel;
   readonly templates=Object.entries(TEMPLATES) as [TemplateKind,typeof TEMPLATES[TemplateKind]][];
   readonly drawingTools = [
     {id: 'rectangle', label: 'Прямоугольник'},
@@ -27,22 +29,33 @@ export class AppComponent {
   ] as const;
   readonly dialog=signal<'new' | 'resize' | 'templates' | null>(null);
   readonly error=signal('');
+  readonly closePrompt=signal(false);
+  readonly closingSave=signal(false);
   dialogWidth=100;
   dialogHeight=70;
   @ViewChild(CadCanvas) private canvas?: CadCanvas;
 
   constructor() {
+    window.leatherCadDesktop?.onCloseRequest(()=>{
+      if (this.store.dirty()) this.closePrompt.set(true);
+      else window.leatherCadDesktop?.approveClose();
+    });
     this.store.create(100,70);
     try {
       const theme=localStorage.getItem('leathercad-theme');
       if (theme==='light' || theme==='dark') this.store.theme.set(theme);
+      const grid=localStorage.getItem('leathercad-grid');
+      if (grid==='off' || grid==='on') this.store.gridVisible.set(grid==='on');
     } catch (error) {
       console.warn('Не удалось прочитать настройки темы',error);
     }
     effect(()=>{
       const theme=this.store.theme();
-      try {localStorage.setItem('leathercad-theme',theme);}
-      catch (error) {console.warn('Не удалось сохранить настройки темы',error);}
+      const grid=this.store.gridVisible() ? 'on' : 'off';
+      try {
+        localStorage.setItem('leathercad-theme',theme);
+        localStorage.setItem('leathercad-grid',grid);
+      } catch (error) {console.warn('Не удалось сохранить настройки интерфейса',error);}
     });
     void this.loadRecents();
   }
@@ -83,6 +96,10 @@ export class AppComponent {
   }
   @HostListener('document:keydown',['$event'])
   keyboard(event: KeyboardEvent): void {
+    if (this.closePrompt()) {
+      if (event.key==='Escape' && !this.closingSave()) this.closePrompt.set(false);
+      return;
+    }
     if (event.key==='Escape') {
       this.dialog.set(null); this.store.chooseTool('cursor'); return;
     }
@@ -185,9 +202,23 @@ export class AppComponent {
     setTimeout(()=>URL.revokeObjectURL(url),1000);
     this.store.dirty.set(false);
   }
+  async saveAndClose(): Promise<void> {
+    if (this.closingSave()) return;
+    this.error.set('');
+    this.closingSave.set(true);
+    try {
+      await this.save();
+      if (!this.store.dirty()) window.leatherCadDesktop?.approveClose();
+    } finally {
+      this.closingSave.set(false);
+    }
+  }
+  closeWithoutSaving(): void {
+    if (!this.closingSave()) window.leatherCadDesktop?.approveClose();
+  }
   @HostListener('window:beforeunload',['$event'])
   beforeUnload(event: BeforeUnloadEvent): void {
-    if (this.store.dirty()) {event.preventDefault(); event.returnValue='';}
+    if (!window.leatherCadDesktop && this.store.dirty()) {event.preventDefault(); event.returnValue='';}
   }
   chooseTemplate(kind: TemplateKind): void {
     this.store.chooseTemplate(kind); this.dialog.set(null);

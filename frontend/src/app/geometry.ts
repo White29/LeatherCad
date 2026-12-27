@@ -32,6 +32,16 @@ export function distanceToSegment(p: Point, a: Point, b: Point): number {
   const t=length ? Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/length)) : 0;
   return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy);
 }
+/** Stroke centreline offset in model units. Positive values move it inward. */
+export function strokePlacement(shape: Shape, requestedWidth: number): {inset: number; width: number} {
+  if (shape.type === 'line' || shape.template || shape.direction === 'center') {
+    return {inset: 0, width: requestedWidth};
+  }
+  if (shape.direction === 'outside') return {inset: -requestedWidth / 2, width: requestedWidth};
+  const [left, top, right, bottom] = bounds(shape.coords);
+  const width = Math.min(requestedWidth, right - left, bottom - top);
+  return {inset: width / 2, width};
+}
 export function lengthCm(shape: Shape): number {
   const [l,t,r,b] = bounds(shape.coords), w=r-l, h=b-t;
   if (shape.type === 'line') return Math.hypot(w,h);

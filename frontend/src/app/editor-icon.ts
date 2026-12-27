@@ -2,7 +2,10 @@ import {Component, input} from '@angular/core';
 
 // All glyphs share a 24-unit view box. Buttons provide their own accessible names.
 const paths = {
+  visible: 'M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+  lock: 'M6 10h12v10H6z M8.5 10V7a3.5 3.5 0 0 1 7 0v3',
   home: 'M3.5 11 12 3.8 20.5 11 M6.5 9.5V20h11V9.5 M10 20v-6h4v6',
+  grid: 'M4 4h16v16H4z M4 9.3h16 M4 14.7h16 M9.3 4v16 M14.7 4v16',
   new: 'M6 3.5h8l4.5 4.7V20.5H6z M14 3.5v5h4.5',
   save: 'M4.5 4h13l2.5 2.6V20H4.5z M8 4v5h8V4 M8 20v-7h9v7',
   saveAs: 'M11 20H4.5V4H17l3 3v3 M8 4v5h8V4 M12.5 17.4l6.9-6.9 2.2 2.2-6.9 6.9-3.1.9z',
