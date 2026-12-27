@@ -12,8 +12,8 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.abspath(os.environ.get('LEATHERCAD_DATA_DIR', APP_DIR))
 PREFS = os.path.join(DATA_DIR, 'settings.json')
 RECENTS = os.path.join(DATA_DIR, 'recent_projects.json')
-CANVAS_DPI = 300
-PIXELS_PER_CM = CANVAS_DPI / 2.54
+PIXELS_PER_CM = 150
+CANVAS_DPI = PIXELS_PER_CM * 2.54
 THEMES = {
     'light': {'bg':'#f6f6f4', 'surface':'#ffffff', 'text':'#222321', 'muted':'#777a75', 'border':'#dedfda', 'accent':'#292b28', 'accent_text':'#ffffff'},
     'dark': {'bg':'#1c1d1b', 'surface':'#292b28', 'text':'#eeeeea', 'muted':'#a2a59e', 'border':'#41443e', 'accent':'#eeeeea', 'accent_text':'#20211f'},
@@ -21,7 +21,7 @@ THEMES = {
 
 # Fixed-size reference templates: dimensions and corner radius in millimetres.
 TEMPLATES = {
-    'card': {'label': 'Банковская карта', 'size_mm': (85.6, 53.98), 'radius_mm': 3.0, 'color': '#c5c9ce'},
+    'card': {'label': 'Банковская карта', 'size_mm': (85.6, 53.98), 'radius_mm': 3.18, 'color': '#c5c9ce'},
     'passport': {'label': 'Паспорт', 'size_mm': (125, 88), 'radius_mm': 0.0, 'color': '#684539'},
     'banknote': {'label': 'Купюра', 'size_mm': (157, 69), 'radius_mm': 0.0, 'color': '#c68a54'},
 }
@@ -200,6 +200,66 @@ class App:
         if ((os.name == 'nt' and event.keycode == 0x5A) or
                 keysym in ('z', 'cyrillic_ya', '\u044f') or event.char == '\x1a'):
             return self.undo(event)
+
+    @staticmethod
+    def normalize_layers(objects):
+        # Older drawings have no layer metadata. Allocate a separate stable
+        # layer number for each shape, keeping numbers already stored in the file.
+        used = {obj['layer_id'] for obj in objects if 'layer_id' in obj}
+        number = max(used, default=0)+1
+        for obj in objects:
+            if 'layer_id' not in obj:
+                while number in used:
+                    number += 1
+                obj['layer_id'] = number
+                used.add(number)
+                number += 1
+            obj.setdefault('layer_hidden', False)
+            obj.setdefault('layer_locked', False)
+
+    def add_shape(self, obj):
+        self.normalize_layers(self.objects)
+        obj.update(layer_id=max((o['layer_id'] for o in self.objects), default=0)+1,
+                   layer_hidden=False, layer_locked=False)
+        self.objects.append(obj)
+        return len(self.objects)-1
+
+    def shape_visible(self, obj):
+        return not obj.get('layer_hidden') and obj.get('shape_id') not in self.invalid_contours
+
+    @staticmethod
+    def layer_editable(obj):
+        return not obj.get('layer_hidden') and not obj.get('layer_locked')
+
+    def has_locked_dependents(self, obj):
+        key = obj.get('shape_id')
+        if not key:
+            return False
+        # A linked contour must not move indirectly while its layer is locked.
+        seen, pending = {key}, [key]
+        while pending:
+            parent = pending.pop()
+            for child in self.objects:
+                child_id = child.get('shape_id')
+                if child.get('source_id') != parent or child_id in seen:
+                    continue
+                if child.get('layer_locked'):
+                    return True
+                if child_id:
+                    seen.add(child_id)
+                    pending.append(child_id)
+        return False
+
+    def geometry_editable(self, obj):
+        return self.layer_editable(obj) and not self.has_locked_dependents(obj)
+
+    @staticmethod
+    def layer_label(obj):
+        if obj.get('template') in TEMPLATES:
+            return TEMPLATES[obj['template']]['label']
+        if obj.get('source_id'):
+            return 'Контур'
+        return {'rectangle': 'Прямоугольник', 'circle': 'Круг', 'line': 'Отрезок'}.get(obj['type'], 'Фигура')
 
     def snapshot(self):
         return {'dimensions': self.dimensions, 'objects': copy.deepcopy(self.objects),
@@ -451,6 +511,7 @@ class App:
                 return 'break'
             template_btn.bind('<ButtonPress-1>', on_template_press)
             tk.Frame(workspace, bg=c['border'], width=1).pack(side='left', fill='y', padx=(0, 12))
+            self.build_layers_panel(workspace)
             content = tk.Frame(workspace, bg=c['bg'])
             content.pack(side='left', fill='both', expand=True)
             # Reserve one fixed-height property strip. At narrow window widths
@@ -472,6 +533,7 @@ class App:
             self.area = tk.Canvas(content, bg=c['bg'], highlightthickness=0, cursor='arrow' if self.tool == 'cursor' else 'crosshair')
             self.area.pack(side='top', fill='both', expand=True)
             self.show_properties()
+            self.refresh_layers()
             self.area.bind('<Configure>', lambda event: self.draw_canvas())
             self.area.bind('<ButtonPress-1>', self.pointer_down)
             self.area.bind('<B1-Motion>', self.pointer_move)
@@ -483,6 +545,150 @@ class App:
             self.area.bind('<Button-4>', self.mouse_wheel)
             self.area.bind('<Button-5>', self.mouse_wheel)
         self.root.title('LeatherCad' + ((' — ' + os.path.basename(self.path)) if self.path else ''))
+
+    def build_layers_panel(self, workspace):
+        c = THEMES[self.theme]
+        panel = tk.Frame(workspace, bg=c['surface'], width=252)
+        panel.pack(side='right', fill='y', padx=(10, 0))
+        panel.pack_propagate(False)
+        header = tk.Frame(panel, bg=c['surface'])
+        header.pack(fill='x', padx=8, pady=(8, 4))
+        tk.Label(header, text='Слои', bg=c['surface'], fg=c['text'],
+                 font=('Segoe UI', 11, 'bold')).pack(side='left')
+        self.layer_count = tk.Label(header, bg=c['surface'], fg=c['muted'], font=('Segoe UI',9))
+        self.layer_count.pack(side='right')
+        tk.Frame(panel, height=1, bg=c['border']).pack(fill='x')
+        body = tk.Frame(panel, bg=c['surface'])
+        body.pack(fill='both', expand=True, padx=4, pady=4)
+        self.layers_view = tk.Canvas(body, width=220, bg=c['surface'], highlightthickness=0)
+        scrollbar = tk.Scrollbar(body, orient='vertical', command=self.layers_view.yview)
+        scrollbar.pack(side='right', fill='y')
+        self.layers_view.pack(side='left', fill='both', expand=True)
+        self.layers_view.configure(yscrollcommand=scrollbar.set)
+        self.layers_content = tk.Frame(self.layers_view, bg=c['surface'])
+        self.layers_window = self.layers_view.create_window(0, 0, window=self.layers_content, anchor='nw')
+        self.layers_view.bind('<Configure>', self.layout_layers)
+        self.layers_content.bind('<Configure>', self.layout_layers)
+        self.layers_view.bind('<MouseWheel>', self.scroll_layers)
+        self.layers_content.bind('<MouseWheel>', self.scroll_layers)
+        self.layer_signature = None
+        self.layer_vars = []
+        self.layer_rows = {}
+
+    def layout_layers(self, event=None):
+        if self.layers_view.winfo_exists():
+            self.layers_view.itemconfigure(self.layers_window, width=self.layers_view.winfo_width())
+            self.layers_view.configure(scrollregion=self.layers_view.bbox('all') or (0,0,1,1))
+
+    def scroll_layers(self, event):
+        steps = int(-event.delta/120) or (-1 if event.delta > 0 else 1)
+        self.layers_view.yview_scroll(steps, 'units')
+        return 'break'
+
+    def refresh_layers(self):
+        if not hasattr(self, 'layers_view') or not self.layers_view.winfo_exists():
+            return
+        signature = tuple((obj.get('layer_id', i+1), self.layer_label(obj),
+                           bool(obj.get('layer_hidden')), bool(obj.get('layer_locked')),
+                           i == self.selected) for i,obj in enumerate(self.objects))
+        previous = self.layer_signature
+        if previous == signature:
+            return
+        self.layer_signature = signature
+        c = THEMES[self.theme]
+        # Checkbox clicks, selection, and undo update existing widgets in place.
+        # Only a structural change (new/deleted/reordered layer) rebuilds the list.
+        if previous is not None and tuple(row[0] for row in previous) == tuple(row[0] for row in signature):
+            for i, (old, new) in enumerate(zip(previous, signature)):
+                if old == new:
+                    continue
+                row, button, checkboxes, visible, locked = self.layer_rows[i]
+                number, label, hidden, frozen, selected = new
+                if old[1] != label:
+                    button.configure(text=f'{number}. {label}')
+                if old[2] != hidden:
+                    if visible.get() != (not hidden):
+                        visible.set(not hidden)
+                    button.configure(fg=c['muted'] if hidden else c['text'])
+                if old[3] != frozen and locked.get() != frozen:
+                    locked.set(frozen)
+                if old[4] != selected:
+                    bg = c['border'] if selected else c['surface']
+                    row.configure(bg=bg)
+                    button.configure(bg=bg)
+                    for box in checkboxes:
+                        box.configure(bg=bg, activebackground=bg)
+            return
+        self.layer_count.configure(text=str(len(self.objects)))
+        scroll_pos = self.layers_view.yview()[0]
+        for child in self.layers_content.winfo_children():
+            child.destroy()
+        self.layer_vars = []
+        self.layer_rows = {}
+        if not self.objects:
+            tk.Label(self.layers_content, text='Слои появятся при создании фигур.',
+                     bg=c['surface'], fg=c['muted'], wraplength=200,
+                     justify='left', font=('Segoe UI',9)).pack(anchor='w', padx=6, pady=8)
+        for i in range(len(self.objects)-1, -1, -1):
+            obj = self.objects[i]
+            bg = c['border'] if i == self.selected else c['surface']
+            row = tk.Frame(self.layers_content, bg=bg)
+            row.pack(fill='x', pady=(0,2))
+            row.grid_columnconfigure(0, weight=1)
+            label = f"{obj.get('layer_id', i+1)}. {self.layer_label(obj)}"
+            button = tk.Button(row, text=label, anchor='w', wraplength=104,
+                               bg=bg, fg=c['muted'] if obj.get('layer_hidden') else c['text'],
+                               activebackground=c['border'], activeforeground=c['text'],
+                               font=('Segoe UI',9), relief='flat', bd=0, padx=3, pady=5,
+                               command=lambda index=i: self.select_layer(index))
+            button.grid(row=0, column=0, sticky='ew')
+            visible = tk.BooleanVar(value=not obj.get('layer_hidden'))
+            locked = tk.BooleanVar(value=bool(obj.get('layer_locked')))
+            self.layer_vars.extend((visible, locked))
+            checkboxes = []
+            for column, title, var, flag in ((1,'Вид',visible,'layer_hidden'),
+                                             (2,'Замок',locked,'layer_locked')):
+                box = tk.Checkbutton(row, text=title, variable=var, font=('Segoe UI',8),
+                    bg=bg, fg=c['text'], selectcolor=c['surface'], activebackground=bg,
+                    activeforeground=c['text'], highlightthickness=0, bd=0, padx=0,
+                    command=lambda index=i, key=flag: self.toggle_layer(index, key))
+                box.grid(row=0,column=column, sticky='e')
+                checkboxes.append(box)
+            self.layer_rows[i] = (row, button, checkboxes, visible, locked)
+            for w in (row, button, *checkboxes):
+                w.bind('<MouseWheel>', self.scroll_layers)
+        self.layers_content.update_idletasks()
+        self.layout_layers()
+        self.layers_view.yview_moveto(scroll_pos)
+
+    def select_layer(self, index):
+        if not 0 <= index < len(self.objects):
+            return
+        self.finish_drag_history()
+        self.drag = None
+        self.tool = 'cursor'
+        self.link_target = self.link_notice = None
+        self.fillet_notice = self.contour_notice = None
+        self.selected = None if self.objects[index].get('layer_hidden') else index
+        self.render()
+
+    def toggle_layer(self, index, key):
+        if key not in ('layer_hidden','layer_locked') or not 0 <= index < len(self.objects):
+            return
+        self.finish_drag_history()
+        self.drag = None
+        self.normalize_layers(self.objects)
+        before = self.snapshot()
+        obj = self.objects[index]
+        obj[key] = not obj.get(key, False)
+        if key == 'layer_hidden' and obj[key] and self.selected == index:
+            self.selected = None
+        if self.tool == 'link_contour' and self.link_target is not None:
+            if not self.geometry_editable(self.objects[self.link_target]):
+                self.tool = 'cursor'
+                self.link_target = self.link_notice = None
+        self.record_undo(before)
+        self.render()
 
     def refresh_editor(self):
         c = THEMES[self.theme]
@@ -522,8 +728,7 @@ class App:
         if not (0 <= x <= self.dimensions[0] and 0 <= y <= self.dimensions[1]):
             return
         before = self.snapshot()
-        self.objects.append(make_template(self.template_kind, x, y))
-        self.selected = len(self.objects)-1
+        self.selected = self.add_shape(make_template(self.template_kind, x, y))
         self.tool = 'cursor'
         self.drag = None
         self.record_undo(before)
@@ -627,6 +832,11 @@ class App:
             self.fillet_status.pack(side='left', fill='x', expand=True)
             return
         obj = self.objects[self.selected] if self.selected is not None else None
+        if obj is not None and not self.layer_editable(obj):
+            c = THEMES[self.theme]
+            tk.Label(self.properties, text='Слой заблокирован. Разблокируйте его справа для редактирования.',
+                     bg=c['bg'], fg=c['muted'], font=('Segoe UI',10)).pack(anchor='w', padx=6, pady=(0,8))
+            return
         if obj is not None and obj.get('source_id') and self.tool == 'cursor':
             self.show_linked_properties(obj)
             return
@@ -648,6 +858,8 @@ class App:
             original_fg = field.cget('fg')
             v.trace_add('write', lambda *_: self.live_property_changed(
                 key, v, field, original_fg, obj, generation, base_radii))
+            if obj is not None and key in ('width','height','diameter','angle') and not self.geometry_editable(obj):
+                field.configure(state='disabled')
             return v
         coords = obj['coords'] if obj else None
         self.prop_width = self.prop_height = self.prop_diameter = None
@@ -683,8 +895,11 @@ class App:
         self.color_button = tk.Button(row, text='Цвет RGB', command=self.choose_color,
             bg=self.prop_color, fg='white' if sum(bytes.fromhex(self.prop_color[1:])) < 380 else 'black', relief='flat', padx=6)
         self.color_button.pack(side='left', padx=4)
-        if self.tool == 'cursor' and obj is not None and obj['type'] in ('rectangle','circle') and obj.get('direction') == 'center' and not obj.get('template'):
+        if self.tool == 'cursor' and obj is not None and obj['type'] in ('rectangle','circle') and obj.get('direction') == 'center' and not obj.get('template') and self.geometry_editable(obj):
             self.button(row, 'Связать контур', self.start_existing_link).pack(side='left', padx=4)
+        if obj is not None and self.has_locked_dependents(obj):
+            tk.Label(row, text='Геометрия защищена замком связанного контура',
+                     bg=c['bg'], fg=c['muted'], font=('Segoe UI',9)).pack(side='left', padx=6)
 
     def show_linked_properties(self, obj):
         c = THEMES[self.theme]
@@ -703,6 +918,7 @@ class App:
             widget.bind('<FocusOut>', self.finish_undo_group, add='+')
             def changed(*_):
                 if not self.property_target_is_current(obj,generation): return
+                if key == 'offset_mm' and not self.geometry_editable(obj): return
                 try:
                     value = float(var.get().strip().replace(',','.'))
                     maximum = 1000000 if key == 'offset_mm' else 100000
@@ -716,13 +932,18 @@ class App:
                 self.record_undo(before, group=(generation,key))
                 self.draw_canvas()
             var.trace_add('write',changed)
+            if key == 'offset_mm' and not self.geometry_editable(obj):
+                widget.configure(state='disabled')
             return var
         self.link_offset = field('Отступ, мм','offset_mm',obj['offset_mm'],7)
         self.prop_thickness = field('Толщина, px','thickness',obj.get('thickness',2),5)
         self.link_side = tk.StringVar(value='Наружу' if obj['offset_outward'] else 'Внутрь')
-        tk.OptionMenu(row,self.link_side,'Внутрь','Наружу').pack(side='left',padx=4)
+        side = tk.OptionMenu(row,self.link_side,'Внутрь','Наружу')
+        side.pack(side='left',padx=4)
+        if not self.geometry_editable(obj):
+            side.configure(state='disabled')
         def side_changed(*_):
-            if not self.property_target_is_current(obj,generation): return
+            if not self.property_target_is_current(obj,generation) or not self.geometry_editable(obj): return
             before = self.snapshot()
             obj['offset_outward'] = self.link_side.get() == 'Наружу'
             self.record_undo(before)
@@ -732,11 +953,11 @@ class App:
         self.color_button = tk.Button(row, text='Цвет RGB', command=self.choose_color,
             bg=self.prop_color, fg='white' if sum(bytes.fromhex(self.prop_color[1:])) < 380 else 'black', relief='flat', padx=6)
         self.color_button.pack(side='left',padx=4)
-        tk.Label(row,text='Следует за базовой фигурой',
+        tk.Label(row,text='Геометрия защищена замком связанного контура' if self.has_locked_dependents(obj) else 'Следует за базовой фигурой',
                  bg=c['bg'],fg=c['muted'],font=('Segoe UI',9)).pack(side='left',padx=6)
 
     def start_existing_link(self):
-        if self.selected is None: return
+        if self.selected is None or not self.geometry_editable(self.objects[self.selected]): return
         self.link_target = self.selected
         self.link_notice = None
         self.tool = 'link_contour'
@@ -745,7 +966,7 @@ class App:
 
     def link_existing_contour(self,event):
         target_index = self.link_target
-        if target_index is None or not 0 <= target_index < len(self.objects):
+        if target_index is None or not 0 <= target_index < len(self.objects) or not self.geometry_editable(self.objects[target_index]):
             self.select_tool('cursor')
             return
         source_index = self.contour_source(event.x,event.y,exclude=target_index)
@@ -791,7 +1012,7 @@ class App:
     def property_target_is_current(self, obj, generation):
         if generation != self.prop_generation: return False
         selected = self.objects[self.selected] if self.selected is not None else None
-        return selected is obj
+        return selected is obj and (obj is None or self.layer_editable(obj))
 
     def live_direction_changed(self, obj, generation):
         if not self.property_target_is_current(obj, generation): return
@@ -828,6 +1049,7 @@ class App:
 
     def live_property_changed(self, key, var, field, original_fg, obj, generation, base_radii):
         if not self.property_target_is_current(obj, generation): return
+        if obj is not None and key in ('width','height','diameter','angle') and not self.geometry_editable(obj): return
         text = var.get().strip().replace(',', '.')
         if not text and key in ('width', 'height', 'diameter'):
             field.configure(fg=original_fg)
@@ -876,6 +1098,7 @@ class App:
     def choose_color(self):
         generation = self.prop_generation
         obj = self.objects[self.selected] if self.selected is not None else None
+        if not self.property_target_is_current(obj, generation): return
         color = colorchooser.askcolor(color=self.prop_color, parent=self.root, title='Цвет контура RGB')[1]
         if color and self.property_target_is_current(obj, generation):
             before = self.snapshot() if obj is not None else None
@@ -952,6 +1175,7 @@ class App:
         if self.selected is None or not 0 <= self.selected < len(self.objects):
             return False
         obj = self.objects[self.selected]
+        if not self.shape_visible(obj) or not self.geometry_editable(obj): return False
         ox, oy, scale = self.canvas_geometry()
         handles = self.shape_handles(obj, ox, oy, scale)
         if not handles:
@@ -970,7 +1194,7 @@ class App:
 
     def resize_drag(self, x, y):
         obj = self.objects[self.selected]
-        if obj.get('template') in TEMPLATES:
+        if obj.get('template') in TEMPLATES or obj.get('source_id') or not self.geometry_editable(obj):
             return
         drag = self.drag
         ax, ay = drag['anchor']
@@ -1006,7 +1230,7 @@ class App:
         best, distance = None, 10.0
         for index in range(len(self.objects)-1, -1, -1):
             obj = self.objects[index]
-            if obj['type'] != 'rectangle' or obj.get('template') in TEMPLATES or obj.get('source_id'):
+            if obj['type'] != 'rectangle' or obj.get('template') in TEMPLATES or obj.get('source_id') or not self.shape_visible(obj) or not self.geometry_editable(obj):
                 continue
             for corner, (px, py) in enumerate(self.rectangle_corners(obj, ox, oy, scale)):
                 d = math.hypot(x-px, y-py)
@@ -1018,7 +1242,7 @@ class App:
         before = self.snapshot()
         hit = self.hit_corner(event.x, event.y)
         if hit is None:
-            self.fillet_notice = 'Выберите точку угла прямоугольника'
+            self.fillet_notice = 'Выберите угол незаблокированного прямоугольника'
         else:
             index, corner = hit
             obj = self.objects[index]
@@ -1079,7 +1303,7 @@ class App:
         best, best_distance = None, math.inf
         for index in range(len(self.objects)-1, -1, -1):
             obj = self.objects[index]
-            if index == exclude or obj.get('shape_id') in self.invalid_contours or obj['type'] not in ('rectangle', 'circle'):
+            if index == exclude or not self.shape_visible(obj) or obj['type'] not in ('rectangle', 'circle'):
                 continue
             distance = self.boundary_distance(obj, x, y, ox, oy, scale)
             tolerance = max(7, obj.get('thickness',2)*scale/(PIXELS_PER_CM)/2 + 3)
@@ -1109,8 +1333,7 @@ class App:
                     if not base.get('shape_id'): base['shape_id'] = uuid.uuid4().hex
                     contour.update({'shape_id': uuid.uuid4().hex, 'source_id': base['shape_id'],
                                     'offset_mm': offset, 'offset_outward': self.contour_side.get() == 'Наружу'})
-                    self.objects.append(contour)
-                    self.selected = len(self.objects)-1
+                    self.selected = self.add_shape(contour)
                     self.contour_notice = f'Контур создан: {offset:g} мм, {self.contour_side.get().lower()}'
         self.record_undo(before)
         self.contour_status.configure(text=self.contour_notice)
@@ -1156,7 +1379,7 @@ class App:
                 self.stats_warning.pack(side='left', padx=(8, 0))
             else:
                 self.stats_warning.pack_forget()
-        if self.selected is None or not 0 <= self.selected < len(self.objects) or self.objects[self.selected].get('shape_id') in self.invalid_contours:
+        if self.selected is None or not 0 <= self.selected < len(self.objects) or not self.shape_visible(self.objects[self.selected]):
             self.stats_length.set('—')
             return
         length = contour_length_cm(self.objects[self.selected])
@@ -1165,6 +1388,7 @@ class App:
     def draw_canvas(self):
         self.recalculate_contours()
         self.update_stats()
+        self.refresh_layers()
         if not self.dimensions or not hasattr(self, 'area'):
             return
         c = THEMES[self.theme]
@@ -1174,7 +1398,7 @@ class App:
         width, height = self.dimensions
         area.create_rectangle(ox, oy, ox+width*scale, oy+height*scale, fill=c['surface'], outline=c['border'])
         for index, obj in enumerate(self.objects):
-            if obj.get('shape_id') in self.invalid_contours:
+            if not self.shape_visible(obj):
                 continue
             x1, y1, x2, y2 = obj['coords']
             x1, y1, x2, y2 = ox+x1*scale, oy+y1*scale, ox+x2*scale, oy+y2*scale
@@ -1220,7 +1444,7 @@ class App:
 
         # Overlay handles last so other outlines cannot obscure the clickable points.
         for index, obj in enumerate(self.objects):
-            if obj.get('template') in TEMPLATES or obj.get('source_id') or obj.get('shape_id') in self.invalid_contours:
+            if obj.get('template') in TEMPLATES or obj.get('source_id') or not self.shape_visible(obj) or not self.geometry_editable(obj):
                 continue
             if self.tool == 'fillet' and obj['type'] == 'rectangle':
                 handles = self.rectangle_corners(obj, ox, oy, scale)
@@ -1242,7 +1466,7 @@ class App:
             best, best_distance = None, math.inf
             for index in range(len(self.objects)-1, -1, -1):
                 obj = self.objects[index]
-                if index == exclude or obj.get('shape_id') in self.invalid_contours: continue
+                if index == exclude or not self.shape_visible(obj): continue
                 if obj['type'] == 'line':
                     if closed_only: continue
                     handles = self.shape_handles(obj,ox,oy,scale)
@@ -1255,7 +1479,7 @@ class App:
             if best is not None: return best
         for index in range(len(self.objects)-1, -1, -1):
             obj = self.objects[index]
-            if index == exclude or obj.get('shape_id') in self.invalid_contours: continue
+            if index == exclude or not self.shape_visible(obj): continue
             if closed_only and obj['type'] == 'line':
                 continue
             if obj['type'] in ('rectangle', 'circle') and obj.get('direction') == 'center' and obj.get('template') not in TEMPLATES:
@@ -1313,7 +1537,7 @@ class App:
                 self.drag_snapshot = before
                 return
             self.selected = self.hit_object(event.x, event.y)
-            if self.selected is not None and not self.objects[self.selected].get('source_id'):
+            if self.selected is not None and not self.objects[self.selected].get('source_id') and self.geometry_editable(self.objects[self.selected]):
                 self.drag_snapshot = before
                 self.drag = {'mode': 'move', 'start': (x, y), 'coords': self.objects[self.selected]['coords'][:]}
             else:
@@ -1327,8 +1551,7 @@ class App:
                 return
             self.drag_snapshot = self.snapshot()
             self.style = {k: values[k] for k in ('color', 'thickness', 'direction', 'angle')}
-            self.objects.append(dict({'type': self.tool, 'coords': [x, y, x, y]}, **self.style))
-            self.selected = len(self.objects)-1
+            self.selected = self.add_shape(dict({'type': self.tool, 'coords': [x, y, x, y]}, **self.style))
             self.drag = {'mode': 'draw', 'start': (x, y), 'values': values}
         self.draw_canvas()
 
@@ -1339,6 +1562,7 @@ class App:
             sx, sy = self.drag['screen']
             self.pan = [self.drag['pan'][0]+event.x-sx, self.drag['pan'][1]+event.y-sy]
         else:
+            if self.selected is None or not self.geometry_editable(self.objects[self.selected]): return
             x, y = self.to_model(event.x, event.y)
             sx, sy = self.drag['start']
             if mode == 'resize':
@@ -1377,8 +1601,9 @@ class App:
         if event is not None and isinstance(event.widget, (tk.Entry, tk.Text)):
             return
         if self.dimensions and self.tool == 'cursor' and self.selected is not None:
-            before = self.snapshot()
             removed = self.objects[self.selected]
+            if not self.geometry_editable(removed): return
+            before = self.snapshot()
             ids = {removed.get('shape_id')} if removed.get('shape_id') else set()
             while ids:
                 children = {obj['shape_id'] for obj in self.objects if obj.get('source_id') in ids}
@@ -1455,6 +1680,7 @@ class App:
         if save_as or not path:
             path = filedialog.asksaveasfilename(parent=self.root, title='Сохранить файл', initialdir=self.recent_directory(), defaultextension='.lcad', filetypes=[('Файл LeatherCad', '*.lcad'), ('Все файлы', '*.*')])
         if not path: return
+        self.normalize_layers(self.objects)
         self.recalculate_contours()
         try:
             with open(path, 'w', encoding='utf-8') as f: json.dump({'format': 'LeatherCad', 'version': 1, 'width_cm': self.dimensions[0], 'height_cm': self.dimensions[1], 'objects': self.objects}, f, ensure_ascii=False, indent=2)
@@ -1478,6 +1704,7 @@ class App:
             if not isinstance(objects, list): raise ValueError('Некорректный список объектов')
             validated = []
             shape_ids = set()
+            layer_ids = set()
             for obj in objects:
                 if not isinstance(obj, dict) or obj.get('type') not in ('rectangle', 'circle', 'line') or not isinstance(obj.get('coords'), list) or len(obj['coords']) != 4:
                     raise ValueError('Некорректный объект')
@@ -1523,7 +1750,19 @@ class App:
                     if not isinstance(parent,str) or not parent or not item.get('shape_id') or item.get('template') or item['type'] not in ('rectangle','circle') or not math.isfinite(offset) or not 0 < offset <= 1000000 or not isinstance(outward,bool):
                         raise ValueError('Некорректная связь контура')
                     item.update({'source_id':parent,'offset_mm':offset,'offset_outward':outward,'direction':'center'})
+                if 'layer_id' in obj:
+                    layer_id = obj['layer_id']
+                    if type(layer_id) is not int or layer_id <= 0 or layer_id in layer_ids:
+                        raise ValueError('Некорректный номер слоя')
+                    layer_ids.add(layer_id)
+                    item['layer_id'] = layer_id
+                for flag in ('layer_hidden', 'layer_locked'):
+                    value = obj.get(flag, False)
+                    if type(value) is not bool:
+                        raise ValueError('Некорректное состояние слоя')
+                    item[flag] = value
                 validated.append(item)
+            self.normalize_layers(validated)
             references = {obj['shape_id']:obj for obj in validated if obj.get('shape_id')}
             for obj in validated:
                 if not obj.get('source_id'): continue
