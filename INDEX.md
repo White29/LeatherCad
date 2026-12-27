@@ -25,6 +25,7 @@
 | Слои и панели редактора | [layers.ts](frontend/src/app/layers.ts), [editor-store.ts](frontend/src/app/editor-store.ts), [app.component.html](frontend/src/app/app.component.html) |
 | Проверки контрактов | [frontend/contracts](frontend/contracts/) |
 | Сборка portable | [build_portable_web.ps1](build_portable_web.ps1), [build_portable.py](build_portable.py) |
+| Проверка среды portable | [portable-runtime.cjs](frontend/portable-runtime.cjs), [portable-runtime.json](portable-runtime.json) |
 
 ## Исходная версия Python и Tkinter
 

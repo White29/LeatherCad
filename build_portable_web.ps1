@@ -1,4 +1,4 @@
-param([switch]$Check)
+param([switch]$Check, [switch]$Full)
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -25,6 +25,13 @@ if (-not (Test-Path -LiteralPath (Join-Path $frontend 'node_modules\electron\dis
     throw 'Electron is missing. Install frontend dependencies before building.'
 }
 
+$runtimeCheck = 2
+if (-not $Full) {
+    & node (Join-Path $frontend 'portable-runtime.cjs') check
+    $runtimeCheck = $LASTEXITCODE
+    if ($runtimeCheck -notin @(0, 2)) { throw 'Portable runtime check failed.' }
+}
+
 Push-Location $frontend
 try {
     & npm.cmd run package -- --dir
@@ -34,16 +41,29 @@ try {
 }
 Assert-PortableWebBundle $bundle 'LeatherCad.exe'
 
-# Copy the complete Electron distribution. Leave the legacy Python files intact.
-Get-ChildItem -LiteralPath $bundle -Force | ForEach-Object {
-    if ($_.Name -ieq 'LeatherCad.exe') {
-        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $portable 'LeatherCAD.exe') -Force
-    } else {
-        Copy-Item -LiteralPath $_.FullName -Destination $portable -Recurse -Force
+# Unpacked native modules require the complete distribution.
+if (Test-Path -LiteralPath (Join-Path $bundle 'resources\app.asar.unpacked')) {
+    $runtimeCheck = 2
+}
+if ($runtimeCheck -eq 0) {
+    Copy-Item -LiteralPath (Join-Path $bundle 'resources\app.asar') -Destination (Join-Path $portable 'resources\app.asar') -Force
+    Write-Output 'Updated app.asar. Existing portable EXE preserved.'
+} else {
+    # Copy the complete Electron distribution. Leave legacy Python files intact.
+    Get-ChildItem -LiteralPath $bundle -Force | ForEach-Object {
+        if ($_.Name -ieq 'LeatherCad.exe') {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $portable 'LeatherCAD.exe') -Force
+        } else {
+            Copy-Item -LiteralPath $_.FullName -Destination $portable -Recurse -Force
+        }
     }
+    Assert-PortableWebBundle $portable 'LeatherCAD.exe'
+    & node (Join-Path $frontend 'portable-runtime.cjs') record
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to record portable runtime.' }
+    Write-Output 'Updated complete portable runtime.'
 }
 Assert-PortableWebBundle $portable 'LeatherCAD.exe'
-if ($env:OS -eq 'Windows_NT') {
+if ($runtimeCheck -ne 0 -and $env:OS -eq 'Windows_NT') {
     try {
         if (-not ('LeatherCadShellNotify' -as [type])) {
             Add-Type -TypeDefinition @'
