@@ -1,4 +1,4 @@
-import {Bounds, CadDocument, Direction, Shape, ShapeType, TemplateKind, templateShape} from './document';
+import {Bounds, CadDocument, Direction, Guide, GuideAxis, Shape, ShapeType, TemplateKind, templateShape} from './document';
 import {validLayerName} from './layers';
 
 function record(value: unknown): Record<string, unknown> {
@@ -27,7 +27,7 @@ function checkFields(value: Record<string, unknown>, fields: readonly string[]):
 export function decodeDocument(text: string): CadDocument {
   const raw=record(JSON.parse(text));
   if (raw['format'] !== 'LeatherCad' || raw['version'] !== 1) throw new Error('Неподдерживаемый формат проекта');
-  checkFields(raw,['format','version','width_cm','height_cm','objects']);
+  checkFields(raw,['format','version','width_cm','height_cm','objects','guides','guide_layer']);
   const width=number(raw['width_cm'],0.000001,100000), height=number(raw['height_cm'],0.000001,100000);
   if (!Array.isArray(raw['objects'])) throw new Error('Некорректный список фигур');
   const objects=raw['objects'].map((entry: unknown): Shape=>{
@@ -104,7 +104,22 @@ export function decodeDocument(text: string): CadDocument {
       current=parent;
     }
   }
-  return {format:'LeatherCad',version:1,width_cm:width,height_cm:height,objects};
+  const doc: CadDocument={format:'LeatherCad',version:1,width_cm:width,height_cm:height,objects};
+  if (raw['guides'] !== undefined) {
+    if (!Array.isArray(raw['guides'])) throw new Error('Некорректные направляющие');
+    doc.guides=raw['guides'].map((entry: unknown): Guide=>{
+      const guide=record(entry);
+      checkFields(guide,['axis','position_cm']);
+      return {axis:oneOf<GuideAxis>(guide['axis'],['x','y']),position_cm:number(guide['position_cm'],-1000000,1000000)};
+    });
+  }
+  if (raw['guide_layer'] !== undefined) {
+    const layer=record(raw['guide_layer']);
+    checkFields(layer,['hidden','locked']);
+    if (typeof layer['hidden']!=='boolean' || typeof layer['locked']!=='boolean') throw new Error('Некорректный слой направляющих');
+    doc.guide_layer={hidden:layer['hidden'],locked:layer['locked']};
+  }
+  return doc;
 }
 
 /** Validate the same contract on output before writing a project file. */

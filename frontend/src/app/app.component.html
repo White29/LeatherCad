@@ -50,7 +50,7 @@
     </div>
     <div class="command-group" role="group" aria-label="Правка">
       <button class="icon-button" title="Отменить (Ctrl+Z)" aria-label="Отменить" [disabled]="!store.canUndo()" (click)="store.undo()"><lc-icon name="undo"/></button>
-      <button class="icon-button" title="Удалить фигуру (Delete)" aria-label="Удалить фигуру" [disabled]="!store.shape()" (click)="store.deleteSelected()"><lc-icon name="delete"/></button>
+      <button class="icon-button" [title]="store.selectedGuide()!==null ? 'Удалить направляющую (Delete)' : 'Удалить фигуру (Delete)'" [attr.aria-label]="store.selectedGuide()!==null ? 'Удалить направляющую' : 'Удалить фигуру'" [disabled]="!store.canDeleteSelection()" (click)="store.deleteSelected()"><lc-icon name="delete"/></button>
     </div>
     <div class="document-name" [title]="store.filename()">
       <span>{{store.filename()}}</span>
@@ -192,28 +192,37 @@
       </footer>
     </main>
     <aside class="layers-panel" aria-label="Слои">
-      <header class="layers-heading"><h2>Слои</h2><span>{{store.document()?.objects?.length ?? 0}}</span></header>
+      <header class="layers-heading"><h2>Слои</h2><span>{{(store.document()?.objects?.length ?? 0)+1}}</span></header>
       @if (store.document(); as doc) {
-        @if (doc.objects.length) {
-          <div class="layers-list">
-            @for (shape of doc.objects; track shape.layer_id; let i=$index) {
-              <div class="layer-row" [class.layer-selected]="store.selected()===i" [class.layer-hidden]="shape.layer_hidden">
+        <div class="layers-list">
+          <div class="layer-row guide-layer-row" [class.layer-selected]="store.guideLayerSelected()" [class.layer-hidden]="store.guideLayer().hidden">
+            <button class="layer-name" title="Верхний слой направляющих" (click)="store.selectGuide(null)"
+              [attr.aria-pressed]="store.guideLayerSelected()">Направляющие</button>
+            <button class="layer-flag" title="Показать или скрыть слой" aria-label="Видимость направляющих"
+              [attr.aria-pressed]="!store.guideLayer().hidden" (click)="store.toggleGuideLayer('hidden')"><lc-icon name="visible"/></button>
+            <button class="layer-flag" title="Заблокировать или разблокировать слой" aria-label="Блокировка направляющих"
+              [attr.aria-pressed]="store.guideLayer().locked" (click)="store.toggleGuideLayer('locked')"><lc-icon name="lock"/></button>
+          </div>
+          @for (shape of doc.objects; track shape.layer_id; let i=$index) {
+              <div class="layer-row" [class.layer-selected]="store.isObjectSelected(i)" [class.layer-hidden]="shape.layer_hidden"
+                [attr.data-layer-id]="shape.layer_id" (pointerdown)="startLayerDrag($event,shape.layer_id)" style="user-select: none"
+                [style.box-shadow]="layerDrop()?.id===shape.layer_id ? (layerDrop()?.after ? 'inset 0 -2px var(--accent)' : 'inset 0 2px var(--accent)') : null">
                 @if (renamingLayer()===shape.layer_id) {
                   <input #layerNameInput class="layer-name-input" aria-label="Имя слоя" maxlength="80"
                     [value]="layerNameDraft" (input)="layerNameDraft=$any($event.target).value"
                     (keydown)="layerNameKey($event)" (blur)="finishLayerRename()">
                 } @else {
-                  <button class="layer-name" title="Двойной клик или F2 для переименования" (click)="store.selectLayer(i)"
-                    (dblclick)="beginLayerRename(shape)" [attr.aria-pressed]="store.selected()===i">{{shape.layer_id}}. {{layerLabel(shape)}}</button>
+                  <button class="layer-name" title="Двойной клик или F2 для переименования" (click)="selectLayer(i)"
+                    (dblclick)="beginLayerRename(shape)" [attr.aria-pressed]="store.isObjectSelected(i)">{{shape.layer_id}}. {{layerLabel(shape)}}</button>
                 }
                 <button class="layer-flag" title="Показать или скрыть слой" [attr.aria-label]="'Видимость слоя '+shape.layer_id"
                   [attr.aria-pressed]="!shape.layer_hidden" (click)="store.toggleLayer(i,'layer_hidden')"><lc-icon name="visible"/></button>
                 <button class="layer-flag" title="Заблокировать или разблокировать слой" [attr.aria-label]="'Блокировка слоя '+shape.layer_id"
                   [attr.aria-pressed]="!!shape.layer_locked" (click)="store.toggleLayer(i,'layer_locked')"><lc-icon name="lock"/></button>
               </div>
-            }
-          </div>
-        } @else { <p class="layers-empty">Слои появятся при создании фигур.</p> }
+          }
+        </div>
+        @if (!doc.objects.length) { <p class="layers-empty">Слои фигур появятся при создании фигур.</p> }
       }
     </aside>
   </div>

@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {normalizeLayers, geometryEditable, layerLabel, validLayerName} = require('../.contract-build/layers.js');
+const {normalizeLayers, geometryEditable, layerLabel, validLayerName, reorderLayers} = require('../.contract-build/layers.js');
 const {decodeDocument, encodeDocument} = require('../.contract-build/document-codec.js');
 const {newShape, newDocument} = require('../.contract-build/document.js');
 
@@ -32,4 +32,24 @@ test('layer names survive document round trips and reject invalid names', () => 
   assert.equal(validLayerName('  Клапан'), false);
   assert.equal(validLayerName('x'.repeat(81)), false);
   assert.throws(() => decodeDocument(JSON.stringify({...doc, objects:[{...shape, layer_name:42}]})));
+});
+
+test('moving layers preserves identity, name, color, flags and contour relationships', () => {
+  const parent={...newShape('rectangle',[0,0,10,10]),layer_id:9,shape_id:'a',layer_name:'Base',color:'#123456'};
+  const child={...newShape('rectangle',[1,1,9,9]),layer_id:4,shape_id:'b',source_id:'a',
+    offset_mm:10,offset_outward:false,layer_locked:true,layer_name:'Contour'};
+  const hidden={...newShape('line',[1,1,3,3]),layer_id:7,layer_hidden:true};
+  const objects=[parent,child,hidden];
+  assert.strictEqual(reorderLayers(objects,9,4,false),objects);
+  assert.strictEqual(reorderLayers(objects,100,4,true),objects);
+  const moved=reorderLayers(objects,9,7,true);
+  assert.deepEqual(moved,[child,hidden,parent]);
+  assert.deepEqual(objects,[parent,child,hidden]);
+  assert.equal(geometryEditable(parent,moved),false);
+  assert.deepEqual(reorderLayers(moved,9,4,false),objects);
+  const decoded=decodeDocument(encodeDocument({...newDocument(20,20),objects:moved}));
+  assert.deepEqual(decoded.objects.map(s=>s.layer_id),[4,7,9]);
+  assert.equal(decoded.objects[2].layer_name,'Base');
+  assert.equal(decoded.objects[2].color,'#123456');
+  assert.equal(decoded.objects[0].layer_name,'Contour');
 });

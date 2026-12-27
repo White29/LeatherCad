@@ -8,23 +8,27 @@
 |---|---|
 | Главный экран, кнопки и список проектов | [app.component.html:4](frontend/src/app/app.component.html#L4) |
 | Оформление главного экрана и настроек | [styles.css:59](frontend/src/styles.css#L59) |
-| Возврат на главный экран | [goHome](frontend/src/app/app.component.ts#L54) |
-| Загрузка и открытие недавнего проекта | [loadRecents](frontend/src/app/app.component.ts#L49), [openRecent](frontend/src/app/app.component.ts#L68) |
-| Создание, открытие и сохранение | [applyDimensions](frontend/src/app/app.component.ts#L102), [requestOpen](frontend/src/app/app.component.ts#L121), [save](frontend/src/app/app.component.ts#L157) |
-| Хранение недавних путей | [loadRecent](frontend/desktop/main.cjs#L22), [rememberProject](frontend/desktop/main.cjs#L34) |
-| Системные диалоги и IPC | [registerFileCommands](frontend/desktop/main.cjs#L52), [preload.cjs](frontend/desktop/preload.cjs), [desktop-bridge.ts](frontend/src/app/desktop-bridge.ts) |
-| Развёрнутое окно при запуске | [createWindow](frontend/desktop/main.cjs#L97) |
+| Возврат на главный экран | [goHome](frontend/src/app/app.component.ts#L76) |
+| Загрузка и открытие недавнего проекта | [loadRecents](frontend/src/app/app.component.ts#L71), [openRecent](frontend/src/app/app.component.ts#L90) |
+| Создание, открытие и сохранение | [applyDimensions](frontend/src/app/app.component.ts#L132), [requestOpen](frontend/src/app/app.component.ts#L151), [save](frontend/src/app/app.component.ts#L187) |
+| Хранение недавних путей | [loadRecent](frontend/desktop/main.cjs#L24), [rememberProject](frontend/desktop/main.cjs#L36) |
+| Системные диалоги и IPC | [registerFileCommands](frontend/desktop/main.cjs#L54), [preload.cjs](frontend/desktop/preload.cjs), [desktop-bridge.ts](frontend/src/app/desktop-bridge.ts) |
+| Развёрнутое окно при запуске | [createWindow](frontend/desktop/main.cjs#L104) |
 | Значок окна, EXE и favicon | [LeatherCAD-app.ico](LeatherCAD-app.ico), [синхронизация](frontend/sync-icon.cjs), [HTML](frontend/src/index.html), [настройки сборки](frontend/package.json), [окно Electron](frontend/desktop/main.cjs) |
 | Предупреждение при закрытии | [app.component.ts](frontend/src/app/app.component.ts), [app.component.html](frontend/src/app/app.component.html), [main.cjs](frontend/desktop/main.cjs) |
 | Состояние редактора | [editor-store.ts](frontend/src/app/editor-store.ts) |
 | Холст, масштаб и линейки | [cad-canvas.ts](frontend/src/app/cad-canvas.ts), [cad-viewport.ts](frontend/src/app/cad-viewport.ts) |
-| Заливка точек скругления | [отрисовка ручек](frontend/src/app/cad-canvas.ts#L143) |
-| Переключатель сетки | [панель](frontend/src/app/app.component.html#L70), [отрисовка сетки](frontend/src/app/canvas-rulers.ts#L57), [настройки](frontend/src/app/app.component.ts#L35) |
+| Заливка точек скругления | [отрисовка ручек](frontend/src/app/cad-canvas.ts#L261) |
+| Переключатель сетки | [панель](frontend/src/app/app.component.html#L70), [отрисовка сетки](frontend/src/app/canvas-rulers.ts#L57), [настройки](frontend/src/app/app.component.ts#L54) |
 | Геометрия и формат проекта | [geometry.ts](frontend/src/app/geometry.ts), [document-codec.ts](frontend/src/app/document-codec.ts) |
 | Положение обводки | `strokePlacement` в [geometry.ts](frontend/src/app/geometry.ts), отрисовка в [cad-canvas.ts](frontend/src/app/cad-canvas.ts) |
 | Изменение цвета | [Поля цвета](frontend/src/app/app.component.html), [setSelectedColor](frontend/src/app/editor-store.ts) |
 | Слои и панели редактора | [layers.ts](frontend/src/app/layers.ts), [editor-store.ts](frontend/src/app/editor-store.ts), [app.component.html](frontend/src/app/app.component.html) |
 | Переименование слоёв | [renameLayer](frontend/src/app/editor-store.ts), [поля панели](frontend/src/app/app.component.html), [формат проекта](frontend/src/app/document-codec.ts) |
+| Перемещение слоёв | [reorderLayers](frontend/src/app/layers.ts#L39), [moveLayer](frontend/src/app/editor-store.ts#L442), [startLayerDrag](frontend/src/app/app.component.ts#L220) |
+| Направляющие из линеек, привязка и сохранение | [boundaryLimits](frontend/src/app/guides.ts#L5), [snapGuide](frontend/src/app/guides.ts#L39), [startGuide](frontend/src/app/cad-canvas.ts#L87), [setGuide](frontend/src/app/editor-store.ts#L477), [document-codec.ts](frontend/src/app/document-codec.ts), [guides-contract.cjs](frontend/contracts/guides-contract.cjs) |
+| Верхний слой направляющих: выбор, скрытие, блокировка и Delete | [selectGuide](frontend/src/app/editor-store.ts#L460), [toggleGuideLayer](frontend/src/app/editor-store.ts#L467), [deleteSelected](frontend/src/app/editor-store.ts#L398), [drawGuides](frontend/src/app/cad-canvas.ts#L281), [панель слоёв](frontend/src/app/app.component.html#L198) |
+| Выделение рамкой, групповое перемещение и удаление | [marqueeLayerIds](frontend/src/app/marquee.ts#L6), [selectMarquee](frontend/src/app/editor-store.ts#L359), [deleteMarqueeSelection](frontend/src/app/editor-store.ts#L373), [drawMarquee](frontend/src/app/cad-canvas.ts#L272), [marquee-contract.cjs](frontend/contracts/marquee-contract.cjs) |
 | Проверки контрактов | [frontend/contracts](frontend/contracts/) |
 | Сборка portable | [build_portable_web.ps1](build_portable_web.ps1), [build_portable.py](build_portable.py) |
 | Проверка среды portable | [portable-runtime.cjs](frontend/portable-runtime.cjs), [portable-runtime.json](portable-runtime.json) |

@@ -1,8 +1,9 @@
 import {Injectable, signal, computed} from '@angular/core';
-import {Bounds, CadDocument, Shape, ShapeType, TemplateKind, newDocument, newShape, templateShape, positive} from './document';
+import {Bounds, CadDocument, Guide, GuideLayer, Shape, ShapeType, TemplateKind, newDocument, newShape, templateShape, positive} from './document';
 import {Point, bounds, center, corners, lineEnds, rotate, fitRadii, boundaryDistance, offsetShape, updateContours} from './geometry';
 import {decodeDocument} from './document-codec';
-import {normalizeLayers, geometryEditable, validLayerName} from './layers';
+import {marqueeLayerIds} from './marquee';
+import {normalizeLayers, geometryEditable, validLayerName, reorderLayers} from './layers';
 
 export type Tool = 'cursor' | 'pan' | ShapeType | 'fillet' | 'contour' | 'template' | 'link';
 type Gesture = {kind: 'draw' | 'move' | 'resize'; start: Point; original: Shape; before: CadDocument; handle?: number};
@@ -14,6 +15,13 @@ export class EditorStore {
   readonly document=this.documentState.asReadonly();
   readonly tool=signal<Tool>('cursor');
   readonly selected=signal<number | null>(null);
+  readonly marqueeSelection=signal<ReadonlySet<number>>(new Set());
+  readonly selectedGuide=signal<number | null>(null);
+  readonly guideLayerSelected=signal(false);
+  readonly guideLayer=computed<GuideLayer>(()=>this.document()?.guide_layer ?? {hidden:false,locked:false});
+  readonly guidesEditable=computed(()=>!this.guideLayer().hidden && !this.guideLayer().locked);
+  readonly canDeleteSelection=computed(()=>this.selectedGuide()!==null ? this.guidesEditable() :
+    !!this.shape() || this.marqueeSelection().size>0);
   readonly shape=computed(()=>this.document()?.objects[this.selected() ?? -1] ?? null);
   readonly canLink = computed(() => {
     const shape = this.shape();
@@ -35,6 +43,7 @@ export class EditorStore {
   private history: CadDocument[]=[];
   private colorBefore: CadDocument | null=null;
   private gesture: Gesture | null=null;
+  private groupGesture: {start:Point; before:CadDocument; roots:Set<number>} | null=null;
   private linkTarget: number | null=null;
 
   create(width: number, height: number): void {
@@ -46,6 +55,9 @@ export class EditorStore {
   }
   private replace(doc: CadDocument, name: string): void {
     this.colorBefore=null;
+    this.clearGuideSelection();
+    this.clearMarqueeSelection();
+    this.groupGesture=null;
     doc.objects=normalizeLayers(doc.objects);
     this.history=[];
     this.gesture=null;
@@ -72,6 +84,14 @@ export class EditorStore {
     this.dirty.set(true);
   }
   undo(): void {
+    this.clearGuideSelection();
+    this.clearMarqueeSelection();
+    if (this.groupGesture) {
+      this.publish(this.groupGesture.before);
+      this.groupGesture=null;
+      this.selected.set(null);
+      return;
+    }
     this.finishColorEdit();
     if (this.gesture) {
       this.publish(this.gesture.before);
@@ -88,6 +108,8 @@ export class EditorStore {
     this.dirty.set(true);
   }
   chooseTool(tool: Tool): void {
+    this.clearGuideSelection();
+    this.clearMarqueeSelection();
     this.finishColorEdit();
     this.endGesture();
     this.tool.set(tool);
@@ -126,7 +148,8 @@ export class EditorStore {
   private identify(shape: Shape): string {
     return shape.shape_id ??= crypto.randomUUID();
   }
-  pointerDown(p: Point, tolerance: number): void {
+  pointerDown(p: Point, tolerance: number): boolean | void {
+    this.clearGuideSelection();
     this.finishColorEdit();
     const doc=this.document();
     if (!doc) return;
@@ -178,6 +201,14 @@ export class EditorStore {
       return;
     }
     if (tool==='cursor') {
+      const group=this.marqueeSelection();
+      if (hit>=0 && group.has(doc.objects[hit].layer_id ?? -1)) {
+        const roots=new Set(doc.objects.filter(s=>group.has(s.layer_id ?? -1) && !s.source_id &&
+          this.canEdit(s)).map(s=>s.layer_id!));
+        if (roots.size) this.groupGesture={start:p,before:structuredClone(doc),roots};
+        return;
+      }
+      this.clearMarqueeSelection();
       const selected=this.shape();
       if (selected && this.canEdit(selected) && !selected.template && !selected.source_id && selected.type!=='circle') {
         const handles=selected.type==='rectangle' ? corners(selected) : lineEnds(selected);
@@ -191,7 +222,7 @@ export class EditorStore {
       if (hit>=0 && !doc.objects[hit].source_id && this.canEdit(doc.objects[hit])) {
         this.gesture={kind:'move',start:p,original:structuredClone(doc.objects[hit]),before:structuredClone(doc)};
       }
-      return;
+      return hit<0;
     }
     if (!this.inside(p)) return;
     const before=structuredClone(doc);
@@ -206,6 +237,21 @@ export class EditorStore {
     return !!doc && x>=0 && y>=0 && x<=doc.width_cm && y<=doc.height_cm;
   }
   pointerMove(p: Point): void {
+    if (this.groupGesture) {
+      const doc=this.document(), g=this.groupGesture;
+      if (!doc) return;
+      const dx=p[0]-g.start[0],dy=p[1]-g.start[1];
+      const original=new Map(g.before.objects.map(s=>[s.layer_id,s]));
+      for (const s of doc.objects) {
+        if (!g.roots.has(s.layer_id ?? -1)) continue;
+        const before=original.get(s.layer_id);
+        if (!before) continue;
+        const [a,b,c,d]=before.coords;
+        s.coords=[a+dx,b+dy,c+dx,d+dy];
+      }
+      this.publish(doc);
+      return;
+    }
     const doc=this.document(), g=this.gesture, index=this.selected();
     if (!doc || !g || index===null) return;
     const s=doc.objects[index];
@@ -239,6 +285,12 @@ export class EditorStore {
     this.publish(doc);
   }
   endGesture(): void {
+    if (this.groupGesture) {
+      const before=this.groupGesture.before;
+      this.groupGesture=null;
+      this.commit(before);
+      return;
+    }
     if (!this.gesture) return;
     const gesture=this.gesture;
     const before=gesture.before;
@@ -304,7 +356,49 @@ export class EditorStore {
     doc.width_cm=width; doc.height_cm=height;
     this.publish(doc); this.commit(before);
   }
+  selectMarquee(from: Point,to: Point): void {
+    const doc=this.document();
+    if (!doc) return;
+    this.selected.set(null);
+    this.clearGuideSelection();
+    this.marqueeSelection.set(marqueeLayerIds(from,to,doc.objects,this.invalid()));
+  }
+  clearMarqueeSelection(): void {
+    this.marqueeSelection.set(new Set());
+  }
+  isObjectSelected(index: number): boolean {
+    const id=this.document()?.objects[index]?.layer_id;
+    return this.selected()===index || (id!==undefined && this.marqueeSelection().has(id));
+  }
+  private deleteMarqueeSelection(): void {
+    this.finishColorEdit(); this.endGesture();
+    const doc=this.document(), group=this.marqueeSelection();
+    if (!doc) return;
+    const ids=new Set<number>(), shapeIds=new Set<string>();
+    for (const s of doc.objects) {
+      if (!group.has(s.layer_id ?? -1) || !this.canEdit(s)) continue;
+      ids.add(s.layer_id!);
+      if (s.shape_id) shapeIds.add(s.shape_id);
+    }
+    if (!ids.size) return;
+    let changed=true;
+    while (changed) {
+      changed=false;
+      for (const s of doc.objects) {
+        if (s.source_id && shapeIds.has(s.source_id) && s.shape_id && !shapeIds.has(s.shape_id)) {
+          shapeIds.add(s.shape_id); changed=true;
+        }
+      }
+    }
+    const before=structuredClone(doc);
+    this.clearMarqueeSelection();
+    this.publish({...doc,objects:doc.objects.filter(s=>!ids.has(s.layer_id ?? -1) && !shapeIds.has(s.shape_id ?? ''))});
+    this.commit(before);
+  }
   deleteSelected(): void {
+    if (this.marqueeSelection().size) {this.deleteMarqueeSelection(); return;}
+    const guide=this.selectedGuide();
+    if (guide!==null) {this.setGuide(guide,null); return;}
     this.finishColorEdit();
     const doc=this.document(), index=this.selected();
     if (!doc || index===null) return;
@@ -345,12 +439,70 @@ export class EditorStore {
     else delete shape.layer_name;
     this.publish(doc); this.commit(before);
   }
+  moveLayer(sourceId: number,targetId: number,after: boolean): void {
+    this.finishColorEdit();
+    this.endGesture();
+    const doc=this.document();
+    if (!doc) return;
+    const objects=reorderLayers(doc.objects,sourceId,targetId,after);
+    if (objects===doc.objects) return;
+    const before=structuredClone(doc), selectedId=this.shape()?.layer_id;
+    this.linkTarget=null;
+    if (this.tool()==='link') this.tool.set('cursor');
+    const selected=objects.findIndex(s=>s.layer_id===selectedId);
+    this.selected.set(selected<0 ? null : selected);
+    this.publish({...doc,objects}); this.commit(before);
+  }
+  clearGuideSelection(): void {
+    this.selectedGuide.set(null);
+    this.guideLayerSelected.set(false);
+  }
+  selectGuide(index: number | null): void {
+    const doc=this.document();
+    if (!doc || (index!==null && (this.guideLayer().hidden || !doc.guides?.[index]))) return;
+    this.chooseTool('cursor');
+    this.guideLayerSelected.set(true);
+    this.selectedGuide.set(index);
+  }
+  toggleGuideLayer(flag: keyof GuideLayer): void {
+    this.finishColorEdit(); this.endGesture();
+    const doc=this.document();
+    if (!doc) return;
+    const before=structuredClone(doc), layer={...this.guideLayer()};
+    layer[flag]=!layer[flag];
+    const next={...doc,guide_layer:layer};
+    if (layer.hidden) this.selectedGuide.set(null);
+    this.publish(next); this.commit(before);
+  }
+  setGuide(index: number | null, guide: Guide | null): void {
+    this.finishColorEdit();
+    this.endGesture();
+    const doc=this.document();
+    if (!doc || !this.guidesEditable() || (guide && (!Number.isFinite(guide.position_cm) || Math.abs(guide.position_cm)>1000000))) return;
+    const guides=[...(doc.guides ?? [])];
+    if (index!==null && (index<0 || index>=guides.length)) return;
+    if (index===null) {if (!guide) return; guides.push(guide);}
+    else if (guide) {
+      if (guides[index].axis===guide.axis && guides[index].position_cm===guide.position_cm) return;
+      guides[index]=guide;
+    } else guides.splice(index,1);
+    const before=structuredClone(doc), next={...doc};
+    if (guides.length) next.guides=guides;
+    else delete next.guides;
+    if (!next.guide_layer) next.guide_layer={hidden:false,locked:false};
+    this.publish(next); this.commit(before);
+    this.selectGuide(guide ? (index ?? guides.length-1) : null);
+  }
   toggleLayer(index: number, flag: 'layer_hidden' | 'layer_locked'): void {
     this.finishColorEdit();
     const doc=this.document(), shape=doc?.objects[index];
     if (!doc || !shape) return;
     const before=structuredClone(doc);
     shape[flag]=!shape[flag];
+    if (shape.layer_hidden || shape.layer_locked) {
+      const group=new Set(this.marqueeSelection());
+      group.delete(shape.layer_id ?? -1); this.marqueeSelection.set(group);
+    }
     if (this.selected()===index && (shape.layer_hidden || shape.layer_locked)) this.selected.set(null);
     this.publish(doc); this.commit(before);
   }

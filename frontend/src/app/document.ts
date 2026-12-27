@@ -20,12 +20,18 @@ export interface Shape {
   offset_mm?: number;
   offset_outward?: boolean;
 }
+export type GuideAxis = 'x' | 'y';
+export interface Guide {axis: GuideAxis; position_cm: number;}
+/** Fixed topmost, non-geometric layer for ruler guides. */
+export interface GuideLayer {hidden: boolean; locked: boolean;}
 export interface CadDocument {
   format: 'LeatherCad';
   version: 1;
   width_cm: number;
   height_cm: number;
   objects: Shape[];
+  guides?: Guide[];
+  guide_layer?: GuideLayer;
 }
 export const TEMPLATES: Record<TemplateKind, {
   label: string; width: number; height: number; radius: number; color: string;

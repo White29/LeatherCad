@@ -21,6 +21,10 @@ export class AppComponent {
   readonly recentProjects=signal<RecentProject[]>([]);
   readonly store=inject(EditorStore);
   readonly layerLabel=layerLabel;
+  readonly draggedLayer=signal<number | null>(null);
+  readonly layerDrop=signal<{id:number; after:boolean} | null>(null);
+  private layerPointer: {id:number; pointerId:number; x:number; y:number; row:HTMLElement} | null=null;
+  private suppressLayerClick=false;
   readonly templates=Object.entries(TEMPLATES) as [TemplateKind,typeof TEMPLATES[TemplateKind]][];
   readonly drawingTools = [
     {id: 'rectangle', label: 'Прямоугольник'},
@@ -106,7 +110,7 @@ export class AppComponent {
       return;
     }
     if (event.key==='Escape') {
-      this.dialog.set(null); this.store.chooseTool('cursor'); return;
+      this.canvas?.cancelGuide(); this.canvas?.cancelMarquee(); this.endLayerDrag(); this.dialog.set(null); this.store.chooseTool('cursor'); return;
     }
     if (this.home()) return;
     if (event.ctrlKey && event.key.toLowerCase()==='s') {event.preventDefault(); this.save();}
@@ -115,8 +119,8 @@ export class AppComponent {
       event.preventDefault();
       this.beginLayerRename(this.store.shape()!);
     }
-    if (event.ctrlKey && event.key.toLowerCase()==='z') {event.preventDefault(); this.store.undo();}
-    if (event.key==='Delete') this.store.deleteSelected();
+    if (event.ctrlKey && event.key.toLowerCase()==='z') {event.preventDefault(); this.canvas?.cancelGuide(); this.canvas?.cancelMarquee(); this.store.undo();}
+    if (event.key==='Delete') {this.canvas?.cancelGuide();this.canvas?.cancelMarquee();this.store.deleteSelected();}
   }
   showDialog(kind: 'new' | 'resize' | 'templates'): void {
     const doc=this.store.document();
@@ -212,6 +216,56 @@ export class AppComponent {
     link.href=url; link.download=this.store.filename(); link.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
     this.store.dirty.set(false);
+  }
+  startLayerDrag(event: PointerEvent,id: number | undefined): void {
+    if (event.button!==0 || id===undefined || this.layerPointer ||
+        (event.target as HTMLElement)?.closest('.layer-flag, input, textarea, select')) return;
+    this.layerPointer={id,pointerId:event.pointerId,x:event.clientX,y:event.clientY,row:event.currentTarget as HTMLElement};
+  }
+  private targetLayer(event: PointerEvent): {id:number; after:boolean} | null {
+    const row=document.elementFromPoint(event.clientX,event.clientY)?.closest<HTMLElement>('.layer-row');
+    const id=Number(row?.dataset['layerId']);
+    if (!row || !Number.isSafeInteger(id) || id===this.draggedLayer()) return null;
+    const rect=row.getBoundingClientRect();
+    return {id,after:event.clientY>=rect.top+rect.height/2};
+  }
+  @HostListener('document:pointermove',['$event'])
+  moveLayerDrag(event: PointerEvent): void {
+    const drag=this.layerPointer;
+    if (!drag || drag.pointerId!==event.pointerId) return;
+    if (this.draggedLayer()===null) {
+      if (Math.hypot(event.clientX-drag.x,event.clientY-drag.y)<5) return;
+      this.finishLayerRename();
+      this.draggedLayer.set(drag.id);
+      drag.row.setPointerCapture(event.pointerId);
+    }
+    event.preventDefault();
+    this.layerDrop.set(this.targetLayer(event));
+  }
+  @HostListener('document:pointerup',['$event'])
+  finishLayerDrag(event: PointerEvent): void {
+    const drag=this.layerPointer;
+    if (!drag || drag.pointerId!==event.pointerId) return;
+    if (this.draggedLayer()!==null) {
+      const target=this.targetLayer(event);
+      if (target) this.store.moveLayer(drag.id,target.id,target.after);
+      this.suppressLayerClick=true;
+      setTimeout(()=>{this.suppressLayerClick=false;},0);
+    }
+    this.endLayerDrag();
+  }
+  @HostListener('document:pointercancel',['$event'])
+  cancelLayerDrag(event: PointerEvent): void {
+    if (this.layerPointer?.pointerId===event.pointerId) this.endLayerDrag();
+  }
+  endLayerDrag(): void {
+    const drag=this.layerPointer;
+    this.layerPointer=null;
+    this.draggedLayer.set(null); this.layerDrop.set(null);
+    if (drag?.row.hasPointerCapture(drag.pointerId)) drag.row.releasePointerCapture(drag.pointerId);
+  }
+  selectLayer(index: number): void {
+    if (!this.suppressLayerClick) this.store.selectLayer(index);
   }
   beginLayerRename(shape: Shape): void {
     if (shape.layer_id===undefined) return;

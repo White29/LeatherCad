@@ -34,3 +34,14 @@ export function layerLabel(shape: Shape): string {
 export function validLayerName(name: string): boolean {
   return name.length > 0 && name.length <= 80 && name === name.trim() && !/[\x00-\x1f\x7f]/.test(name);
 }
+
+/** Reorder by stable layer IDs, preserving geometry, names, IDs and flags. */
+export function reorderLayers(shapes: Shape[], sourceId: number, targetId: number, after: boolean): Shape[] {
+  const source=shapes.findIndex(s=>s.layer_id===sourceId);
+  if (source<0 || sourceId===targetId || !shapes.some(s=>s.layer_id===targetId)) return shapes;
+  const next=shapes.slice();
+  const [shape]=next.splice(source,1);
+  const target=next.findIndex(s=>s.layer_id===targetId);
+  next.splice(target+(after ? 1 : 0),0,shape);
+  return next.every((s,i)=>s===shapes[i]) ? shapes : next;
+}
