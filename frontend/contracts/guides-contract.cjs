@@ -56,7 +56,7 @@ test('fixed guide layer metadata persists without mixing guides into objects',()
 test('guide appearance is shared, optional, validated and preserved in saved documents',()=>{
   const {guideAppearance,guideDash}=require('../.contract-build/document.js');
   const doc=newDocument(20,20);
-  assert.deepEqual(guideAppearance(),{color:'#b8b8b8',style:'solid'});
+  assert.deepEqual(guideAppearance(),{color:'#646464',style:'solid'});
   assert.deepEqual(guideAppearance({hidden:false,locked:false}),guideAppearance());
   for(const style of ['solid','dashed','dash-dot']){
     const saved={...doc,guides:[{axis:'x',position_cm:2},{axis:'y',position_cm:3}],
@@ -166,4 +166,16 @@ test('selectable figures outrank coincident guides unless an explicit modifier r
   assert.equal(guideHasPriority(0,true,false,true),true);
   assert.equal(guideHasPriority(0,false,false,false,true),false);
   assert.equal(guideHasPriority(null,false,true,true),false);
+});
+
+test('guide selection brightens the display colour without changing saved appearance',()=>{
+  const {guideAppearance,selectedGuideColor}=require('../.contract-build/document.js');
+  assert.equal(selectedGuideColor(guideAppearance().color),'#ffffff');
+  assert.equal(selectedGuideColor('#808080'),'#c7c7c7');
+  assert.equal(selectedGuideColor('#0066cc'),'#80b3e6');
+  assert.equal(selectedGuideColor('#ff0000'),'#ff8080');
+  assert.equal(selectedGuideColor('#ffffff'),'#ffffff');
+  const layer={hidden:false,locked:false,color:'#123abc',style:'dash-dot'};
+  selectedGuideColor(guideAppearance(layer).color);
+  assert.deepEqual(guideAppearance(layer),{color:'#123abc',style:'dash-dot'});
 });

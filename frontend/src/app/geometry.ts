@@ -1,7 +1,8 @@
 import {Bounds, CadDocument, Shape} from './document';
 import {polygonBounds, offsetPolygon, validPolygon} from './polygon';
-import {roundedPolygonLength, roundedPolygonDistance, offsetPolygonRadii, fitPolygonRadii} from './polygon-fillet';
-import {polylineLength, polylineBoundaryDistance} from './polyline';
+import {roundedPolygonLength, roundedPolygonDistance, roundedPolygonContains, offsetPolygonRadii, fitPolygonRadii} from './polygon-fillet';
+import {polylineLength, polylineBoundaryDistance, sameVertex, uniquePolylineVertices, validPolyline, closedPolylineVertices} from './polyline';
+import {PIXELS_PER_CM} from './cad-viewport';
 
 export type Point = [number, number];
 export function bounds(coords: Bounds): Bounds {
@@ -26,6 +27,19 @@ export function corners(shape: Shape): Point[] {
   const [l,t,r,b] = bounds(shape.coords);
   return ([[l,t],[r,t],[r,b],[l,b]] as Point[]).map(p => rotate(p,center(shape.coords),shape.angle));
 }
+/** Actual fitted rounding at a vertex, in centimetres; a sharp or unsupported corner returns null. */
+export function vertexFilletRadius(shape:Shape,index:number):number|null {
+  if(!Number.isInteger(index)||index<0||!shape.radii_cm?.[index])return null;
+  let radii:number[];
+  if(shape.type==='rectangle'){
+    const [l,t,r,b]=bounds(shape.coords);
+    radii=fitRadii(shape.radii_cm,r-l,b-t);
+  }else if(shape.type==='polygon'){
+    radii=fitPolygonRadii(shape.vertices_cm??[],shape.radii_cm);
+  }else return null;
+  const radius=radii[index];
+  return radius>1e-8?radius:null;
+}
 /** Convert the existing four corners to world-space vertices without changing appearance. */
 export function rectangleAsPolygon(shape:Shape):Shape|null {
   if(shape.type!=='rectangle')return null;
@@ -35,6 +49,65 @@ export function rectangleAsPolygon(shape:Shape):Shape|null {
   const polygon:Shape={...shape,type:'polygon',vertices_cm,coords:polygonBounds(vertices_cm)};
   if(shape.radii_cm)polygon.radii_cm=fitPolygonRadii(vertices_cm,fitRadii(shape.radii_cm,r-l,b-t));
   return polygon;
+}
+export type VertexRemoval={kind:'invalid'}|{kind:'delete'}|{kind:'replace';shape:Shape};
+
+/** Remove all selected geometric vertices atomically. Two distinct points become a
+ * world-space segment; fewer than two are equivalent to deleting the object. */
+export function removeShapeVertices(shape:Shape,indices:readonly number[]):VertexRemoval {
+  const polygon=shape.type==='rectangle'?rectangleAsPolygon(shape):shape.type==='polygon'?shape:null;
+  const points=polygon?.vertices_cm??(shape.type==='polyline'?shape.vertices_cm:shape.type==='line'?lineEnds(shape):null);
+  if(!points||shape.template||shape.source_id||!indices.length||
+    indices.some(i=>!Number.isInteger(i)||i<0||i>=points.length))return {kind:'invalid'};
+  const removed=new Set(indices);
+  // A repeated node of an open path is one selectable geometric vertex.
+  if(shape.type==='polyline')points.forEach((v,i)=>{if(indices.some(j=>sameVertex(v,points[j])))removed.add(i);});
+  let vertices=points.filter((_,i)=>!removed.has(i)).map(v=>[...v] as Point);
+  if(shape.type==='polyline')vertices=vertices.filter((v,i,all)=>i===0||!sameVertex(v,all[i-1]));
+  const unique=uniquePolylineVertices(vertices);
+  if(unique.length<2)return {kind:'delete'};
+  if(unique.length===2){
+    const next:Shape={...shape,type:'line',coords:[...unique[0],...unique[1]],direction:'center',angle:0};
+    delete next.vertices_cm;delete next.radii_cm;
+    return {kind:'replace',shape:next};
+  }
+  if(polygon){
+    if(!validPolygon(vertices))return {kind:'invalid'};
+    const next:Shape={...polygon,vertices_cm:vertices,coords:polygonBounds(vertices)};
+    if(polygon.radii_cm)next.radii_cm=fitPolygonRadii(vertices,polygon.radii_cm.filter((_,i)=>!removed.has(i)));
+    return {kind:'replace',shape:next};
+  }
+  if(shape.type!=='polyline'||!validPolyline(vertices))return {kind:'invalid'};
+  const closed=closedPolylineVertices(vertices);
+  const next:Shape={...shape,type:closed?'polygon':'polyline',vertices_cm:closed??vertices,
+    coords:polygonBounds(closed??vertices),direction:closed?'inside':'center'};
+  delete next.radii_cm;
+  return {kind:'replace',shape:next};
+}
+
+/** All dependent contour IDs, including nested contours but excluding the source. */
+export function dependentContourIds(shapes:readonly Shape[],sourceId:string|undefined):Set<string>{
+  const ids=new Set<string>();
+  if(!sourceId)return ids;
+  let changed=true;
+  while(changed){
+    changed=false;
+    for(const shape of shapes){
+      if(shape.shape_id&&shape.shape_id!==sourceId&&shape.source_id&&
+        (shape.source_id===sourceId||ids.has(shape.source_id))&&!ids.has(shape.shape_id)){
+        ids.add(shape.shape_id);changed=true;
+      }
+    }
+  }
+  return ids;
+}
+
+/** Information uses Set insertion/selection order rather than geometric vertex order. */
+export function selectedVertexRadii(shape:Shape,indices:readonly number[]):{order:number;radiusCm:number}[]{
+  return indices.flatMap((index,i)=>{
+    const radius=vertexFilletRadius(shape,index);
+    return radius===null?[]:[{order:i+1,radiusCm:radius}];
+  });
 }
 export function lineEnds(shape: Shape): Point[] {
   const [x1,y1,x2,y2] = shape.coords;
@@ -68,6 +141,29 @@ export function lengthCm(shape: Shape): number {
   }
   return 2*(w+h)-(2-Math.PI/2)*fitRadii(shape.radii_cm ?? [],w,h).reduce((a,c)=>a+c,0);
 }
+/** Euclidean distance to an ellipse, including eccentric ellipses and points on its axes. */
+export function ellipseBoundaryDistance(x:number,y:number,rx:number,ry:number):number {
+  x=Math.abs(x);y=Math.abs(y);
+  if(rx<ry)return ellipseBoundaryDistance(y,x,ry,rx);
+  if(rx<=0)return Math.hypot(x,y);
+  if(ry<=0)return Math.hypot(Math.max(0,x-rx),y);
+  if(rx===ry)return Math.abs(Math.hypot(x,y)-rx);
+  const u=x/rx,v=y/rx,r=ry/rx,r2=r*r;
+  if(v<=1e-15){
+    const q=Math.min(1,u/(1-r2));
+    return rx*Math.hypot(u-q,v-r*Math.sqrt(Math.max(0,1-q*q)));
+  }
+  // The closest first-quadrant point satisfies a monotone multiplier equation.
+  let lo=-r2,hi=0;
+  if(Math.hypot(u,v/r)>1){lo=0;hi=Math.hypot(u,r*v);}
+  for(let i=0;i<80;i++){
+    const t=(lo+hi)/2;
+    if(t===lo||t===hi)break;
+    if(Math.hypot(u/(1+t),r*v/(r2+t))>1)lo=t;else hi=t;
+  }
+  const t=hi;
+  return rx*Math.hypot(u-u/(1+t),v-r2*v/(r2+t));
+}
 export function boundaryDistance(shape: Shape, point: Point): number {
   if (shape.type==='polygon') return roundedPolygonDistance(shape.vertices_cm ?? [],shape.radii_cm??[],point);
   if (shape.type==='polyline') return polylineBoundaryDistance(shape.vertices_cm ?? [],point);
@@ -80,8 +176,7 @@ export function boundaryDistance(shape: Shape, point: Point): number {
   if (shape.type === 'circle') {
     const [cx,cy] = center(shape.coords);
     const rx=(r-l)/2, ry=(b-t)/2;
-    if (!rx || !ry) return Infinity;
-    return Math.abs(Math.hypot((x-cx)/rx,(y-cy)/ry)-1)*Math.min(rx,ry);
+    return ellipseBoundaryDistance(x-cx,y-cy,rx,ry);
   }
   const radii=fitRadii(shape.radii_cm ?? [],r-l,b-t);
   const vertices: [number,number,number,number][] = [[l,t,1,1],[r,t,-1,1],[r,b,-1,-1],[l,b,1,-1]];
@@ -96,6 +191,36 @@ export function boundaryDistance(shape: Shape, point: Point): number {
   distance=Math.min(distance,distanceToSegment([x,y],[r,t+radii[1]],[r,b-radii[2]]));
   distance=Math.min(distance,distanceToSegment([x,y],[r-radii[2],b],[l+radii[3],b]));
   return Math.min(distance,distanceToSegment([x,y],[l,b-radii[3]],[l,t+radii[0]]));
+}
+/** Distance from the nominal contour or actual painted stroke (never from the filled interior).
+ * The caller adds a screen-space tolerance, independent of zoom and saved geometry. */
+export function outlinePickDistance(shape:Shape,point:Point):number {
+  const nominal=boundaryDistance(shape,point);
+  if(shape.template)return nominal;
+  const width=shape.thickness/PIXELS_PER_CM;
+  if(shape.type==='line'||shape.type==='polyline'||shape.direction==='center')return Math.max(0,nominal-width/2);
+  if(shape.type==='polygon'){
+    const inside=roundedPolygonContains(shape.vertices_cm??[],shape.radii_cm??[],point);
+    return Math.max(0,nominal-(inside===(shape.direction==='inside')?width:0));
+  }
+  const stroke=strokePlacement(shape,width),inset=stroke.inset;
+  const [l,t,r,b]=bounds(shape.coords);
+  const centerline:Shape={...shape,coords:[l+inset,t+inset,r-inset,b-inset]};
+  if(shape.radii_cm)centerline.radii_cm=shape.radii_cm.map(v=>Math.max(0,v?v-inset:0));
+  return Math.min(nominal,Math.max(0,boundaryDistance(centerline,point)-stroke.width/2));
+}
+
+/** Pick the nearest eligible outline; a tie prefers the uppermost layer. */
+export function hitOutlineIndex(shapes:readonly Shape[],point:Point,tolerance:number,invalid:ReadonlySet<string>,
+  closed=false,exclude=-1):number {
+  let nearest=-1,distance=tolerance;
+  shapes.forEach((shape,i)=>{
+    if(i===exclude||shape.layer_hidden||shape.layer_locked||invalid.has(shape.shape_id??'')||
+       (closed&&(shape.type==='line'||shape.type==='polyline')))return;
+    const d=closed?boundaryDistance(shape,point):outlinePickDistance(shape,point);
+    if(d<=distance){nearest=i;distance=d;}
+  });
+  return nearest;
 }
 export function offsetShape(source: Shape, offsetMm: number, outward: boolean, thickness: number): Shape {
   if (source.type === 'line' || source.type==='polyline' || !Number.isFinite(offsetMm) || offsetMm <= 0 || offsetMm > 1000000 ||

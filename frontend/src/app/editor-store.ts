@@ -1,16 +1,17 @@
 import {Injectable, signal, computed} from '@angular/core';
-import {Bounds, CadDocument, Guide, GuideLayer, GuideStyle, GUIDE_STYLES, guideAppearance, DEFAULT_SHAPE_COLOR, Shape, ShapeType, TemplateKind, newDocument, newShape, templateShape, positive} from './document';
-import {Point, bounds, center, corners, rectangleAsPolygon, lineEnds, rotate, fitRadii, boundaryDistance, offsetShape, updateContours} from './geometry';
+import {Bounds, CadDocument, Guide, GuideLayer, GuideStyle, GUIDE_STYLES, guideAppearance, DEFAULT_SHAPE_COLOR, Shape, ShapeType, TemplateKind, newDocument, newShape, templateShape, positive, displayMillimetres} from './document';
+import {Point, bounds, center, corners, rectangleAsPolygon, removeShapeVertices, dependentContourIds, selectedVertexRadii, lineEnds, rotate, fitRadii, boundaryDistance, outlinePickDistance, hitOutlineIndex, offsetShape, updateContours} from './geometry';
 import {decodeDocument} from './document-codec';
 import {marqueeLayerIds} from './marquee';
-import {insertPolygonVertex, polygonBounds, polygonCentroid, validPolygon, snapPolygonVertex, MAX_VERTICES} from './polygon';
-import {fitPolygonRadii, roundedPolygonContains, insertRoundedPolygonVertex} from './polygon-fillet';
+import {insertPolygonVertex, polygonBounds, polygonCentroid, validPolygon, snapPolygonVertex, nearestVertexIndex, vertexSelectionAfterClick, MAX_VERTICES} from './polygon';
+import {fitPolygonRadii, insertRoundedPolygonVertex} from './polygon-fillet';
 import {validPolyline, polylineCenter, sameVertex, snapLineEndpoint, movePolylineVertex, closedPolylineVertices} from './polyline';
 import {snapPointToGuides, snapTranslationToGuides, duplicateGuideAt, moveGuideAt, snapDrawingPoint, ellipseDragBounds} from './guides';
 import {normalizeLayers, geometryEditable, validLayerName, reorderLayers} from './layers';
 
 export type Tool = 'cursor' | 'pan' | Exclude<ShapeType,'polygon'|'polyline'> | 'fillet' | 'contour' | 'template' | 'link';
-type Gesture = {kind: 'draw' | 'move' | 'resize' | 'vertex'; start: Point; original: Shape; before: CadDocument; handle?: number; circleSnapSide?:number};
+export type ShapeContextTarget={layerId:number;vertices:readonly number[];enabled:boolean;radiiMm:{order:number;radius:number}[]};
+type Gesture = {kind: 'draw' | 'move' | 'resize' | 'vertex'; start: Point; original: Shape; before: CadDocument; handle?: number; circleSnapSide?:number; moved?:boolean};
 
 /** Owns document mutations and history. Components send commands through this service. */
 @Injectable({providedIn: 'root'})
@@ -19,6 +20,8 @@ export class EditorStore {
   readonly document=this.documentState.asReadonly();
   readonly tool=signal<Tool>('cursor');
   readonly selected=signal<number | null>(null);
+  private readonly vertexSelection=signal<ReadonlySet<number>>(new Set());
+  readonly selectedVertices=this.vertexSelection.asReadonly();
   readonly marqueeSelection=signal<ReadonlySet<number>>(new Set());
   readonly linePreview=signal<{from:Point;to:Point}|null>(null);
   readonly lineSnapMarker=signal<Point|null>(null);
@@ -78,7 +81,7 @@ export class EditorStore {
     this.linkTarget=null;
     this.documentState.set(doc);
     this.invalid.set(updateContours(doc));
-    this.selected.set(null);
+    this.setSelected(null);
     this.tool.set('cursor');
     this.filename.set(name);
     this.dirty.set(false);
@@ -87,6 +90,8 @@ export class EditorStore {
   }
   private publish(doc: CadDocument): void {
     doc.objects=normalizeLayers(doc.objects);
+    const selected=doc.objects[this.selected()??-1];
+    if(!selected||!geometryEditable(selected,doc.objects))this.clearVertexSelection();
     this.invalid.set(updateContours(doc));
     this.documentState.set({...doc,objects:doc.objects.map(s=>({...s,coords:[...s.coords],radii_cm:s.radii_cm ? [...s.radii_cm] : undefined,vertices_cm:s.vertices_cm?.map(v=>[...v] as Point)}))});
   }
@@ -98,26 +103,27 @@ export class EditorStore {
     this.dirty.set(true);
   }
   undo(): void {
+    this.clearVertexSelection();
     this.finishLine();
     this.clearGuideSelection();
     this.clearMarqueeSelection();
     if (this.groupGesture) {
       this.publish(this.groupGesture.before);
       this.groupGesture=null;
-      this.selected.set(null);
+      this.setSelected(null);
       return;
     }
     this.finishColorEdit();
     if (this.gesture) {
       this.publish(this.gesture.before);
       this.gesture=null;
-      this.selected.set(null);
+      this.setSelected(null);
       return;
     }
     const before=this.history.pop();
     if (!before) return;
     this.publish(before);
-    this.selected.set(null);
+    this.setSelected(null);
     this.tool.set('cursor');
     this.canUndo.set(this.history.length>0);
     this.dirty.set(true);
@@ -129,7 +135,7 @@ export class EditorStore {
     this.finishLine();
     this.clearGuideSelection();this.clearMarqueeSelection();this.finishColorEdit();
     if(before)this.publish(before);
-    this.selected.set(null);
+    this.setSelected(null);
     this.linkTarget=null;this.message.set('');
     // Linking is a one-off command with a selected target, not a drawing tool.
     if(this.tool()==='link')this.tool.set('cursor');
@@ -141,7 +147,7 @@ export class EditorStore {
     this.finishColorEdit();
     this.endGesture();
     this.tool.set(tool);
-    this.selected.set(null);
+    this.setSelected(null);
     this.message.set('');
     this.linkTarget=null;
   }
@@ -150,29 +156,27 @@ export class EditorStore {
     const index=this.selected();
     if (index===null || !this.canLink()) return;
     this.linkTarget=index;
+    this.clearVertexSelection();
     this.tool.set('link');
     this.message.set('Выберите базовую фигуру');
   }
   private hit(p: Point, tolerance: number, closed=false, exclude=-1): number {
     const doc=this.document();
     if (!doc) return -1;
-    let best=-1, distance=Infinity;
-    doc.objects.forEach((s,i)=>{
-      if (i===exclude || s.layer_hidden || s.layer_locked || (closed && (s.type==='line'||s.type==='polyline')) || this.invalid().has(s.shape_id ?? '')) return;
-      const d=boundaryDistance(s,p);
-      if (d<=tolerance && d<=distance) {best=i; distance=d;}
-    });
-    if (best>=0 || closed) return best;
-    for (let i=doc.objects.length-1;i>=0;i--) {
-      const s=doc.objects[i];
-      if (i===exclude || s.layer_hidden || s.layer_locked || s.type==='line' || s.type==='polyline' || s.source_id || this.invalid().has(s.shape_id ?? '')) continue;
-      if (s.type==='polygon' && roundedPolygonContains(s.vertices_cm ?? [],s.radii_cm??[],p)) return i;
-      const [x,y]=rotate(p,center(s.coords),-s.angle), [l,t,r,b]=bounds(s.coords);
-      if (s.type==='rectangle' && x>=l && x<=r && y>=t && y<=b) return i;
-      if (s.type==='circle' && r>l && b>t &&
-          ((x-(l+r)/2)/((r-l)/2))**2+((y-(t+b)/2)/((b-t)/2))**2<=1) return i;
-    }
-    return -1;
+    return hitOutlineIndex(doc.objects,p,tolerance,this.invalid(),closed,exclude);
+  }
+  private setSelected(index:number|null):void {
+    if(index===null||this.selected()!==index)this.clearVertexSelection();
+    this.selected.set(index);
+  }
+  clearVertexSelection():void {
+    if(this.vertexSelection().size)this.vertexSelection.set(new Set());
+  }
+  /** First click outside the selected outline clears only its vertex selection. */
+  shouldClearVertexSelection(p:Point,tolerance:number):boolean {
+    const shape=this.shape();
+    return this.tool()==='cursor'&&!!shape&&this.vertexSelection().size>0&&
+      !this.hasSelectedVertex(p,tolerance)&&outlinePickDistance(shape,p)>tolerance;
   }
   private identify(shape: Shape): string {
     return shape.shape_id ??= crypto.randomUUID();
@@ -204,12 +208,12 @@ export class EditorStore {
     return !!s&&!s.template&&!s.source_id&&this.canEdit(s)&&
       (s.type==='rectangle'||s.type==='polygon')&&boundaryDistance(s,p)<=tolerance;
   }
-  private linePoint(p:Point,tolerance:number,clamp:boolean): Point {
+  private linePoint(p:Point,tolerance:number,clamp:boolean,guideTolerance=tolerance): Point {
     const doc=this.document();
     if(!doc)return p;
     const candidate:Point=clamp ? [Math.max(0,Math.min(doc.width_cm,p[0])),Math.max(0,Math.min(doc.height_cm,p[1]))] : p;
     const guides=this.visibleGuides().filter(g=>g.position_cm>=0&&g.position_cm<=(g.axis==='x'?doc.width_cm:doc.height_cm));
-    const s=snapPointToGuides(candidate,guides,tolerance);
+    const s=snapPointToGuides(candidate,guides,guideTolerance);
     const chain=this.lineChain, vertices=chain?.layerId==null ? (chain?[chain.last]:[]) :
       doc.objects.find(shape=>shape.layer_id===chain.layerId)?.vertices_cm??[];
     const result=snapLineEndpoint(s,chain?.last??null,vertices,tolerance);
@@ -217,9 +221,9 @@ export class EditorStore {
     this.lineSnapMarker.set(s.snappedX||s.snappedY||result.vertex||result.alignment?result.point:null);
     return result.point;
   }
-  hoverLine(p:Point,tolerance:number): void {
+  hoverLine(p:Point,tolerance:number,guideTolerance=tolerance): void {
     if(this.tool()!=='line')return;
-    const point=this.linePoint(p,tolerance,this.lineChain!==null);
+    const point=this.linePoint(p,tolerance,this.lineChain!==null,guideTolerance);
     this.linePreview.set(this.lineChain ? {from:this.lineChain.last,to:point} : null);
   }
   /** Preview the exact guide position even before pressing the drawing tool. */
@@ -233,22 +237,22 @@ export class EditorStore {
     if(this.linePressed)return;
     this.lineSnapMarker.set(null);this.linePreview.set(null);this.lineAlignment.set(null);this.vertexAlignment.set([]);
   }
-  private startLine(p:Point,tolerance:number): void {
+  private startLine(p:Point,tolerance:number,guideTolerance=tolerance): void {
     const doc=this.document();
     if(!doc)return;
     if(!this.lineChain){
-      const point=this.linePoint(p,tolerance,false);
+      const point=this.linePoint(p,tolerance,false,guideTolerance);
       if(!this.inside(point))return;
       this.lineChain={layerId:null,last:point};
-      this.selected.set(null);
+      this.setSelected(null);
     }
-    this.linePressed=true;this.hoverLine(p,tolerance);
+    this.linePressed=true;this.hoverLine(p,tolerance,guideTolerance);
   }
-  finishLineSegment(p:Point,tolerance:number): void {
+  finishLineSegment(p:Point,tolerance:number,guideTolerance=tolerance): void {
     const doc=this.document(),chain=this.lineChain;
     if(!this.linePressed||!doc||!chain)return;
     this.linePressed=false;
-    const point=this.linePoint(p,tolerance,true);
+    const point=this.linePoint(p,tolerance,true,guideTolerance);
     if(sameVertex(point,chain.last)){
       this.linePreview.set({from:chain.last,to:point});return;
     }
@@ -258,22 +262,22 @@ export class EditorStore {
       const shape:Shape={...newShape('polyline',polygonBounds(vertices_cm)),...this.style,
         vertices_cm,angle:0,direction:'center'};
       doc.objects.push(shape);const index=doc.objects.length-1;
-      this.selected.set(index);this.publish(doc);
+      this.setSelected(index);this.publish(doc);
       chain.layerId=this.document()!.objects[index].layer_id!;
     }else{
       const index=doc.objects.findIndex(s=>s.layer_id===chain.layerId),shape=doc.objects[index];
       if(!shape||shape.type!=='polyline'||!this.canEdit(shape)){this.finishLine();return;}
       const vertices_cm=[...shape.vertices_cm!,point],closed=closedPolylineVertices(vertices_cm);
       if(closed){
-        shape.type='polygon';shape.vertices_cm=closed;shape.coords=polygonBounds(closed);shape.direction='center';
-        this.selected.set(index);this.publish(doc);this.commit(before);
+        shape.type='polygon';shape.vertices_cm=closed;shape.coords=polygonBounds(closed);shape.direction='inside';
+        this.setSelected(index);this.publish(doc);this.commit(before);
         this.finishLine();this.tool.set('cursor');this.message.set('');
         return;
       }
       if(vertices_cm.length>MAX_VERTICES){this.message.set('Достигнут предел числа вершин');this.finishLine();return;}
       if(!validPolyline(vertices_cm))return;
       shape.vertices_cm=vertices_cm;shape.coords=polygonBounds(vertices_cm);
-      this.selected.set(index);this.publish(doc);
+      this.setSelected(index);this.publish(doc);
     }
     chain.last=point;this.commit(before);
     this.lineAlignment.set(null);this.linePreview.set({from:point,to:point});
@@ -285,14 +289,14 @@ export class EditorStore {
     this.lineChain=null;this.cancelLinePointer();
   }
 
-  pointerDown(p: Point, tolerance: number): boolean | void {
+  pointerDown(p: Point, tolerance: number, guideTolerance=tolerance,additiveVertex=false): boolean | void {
     this.clearGuideSelection();
     this.finishColorEdit();
     const doc=this.document();
     if (!doc) return;
     const tool=this.tool();
     if (tool==='pan') return;
-    if (tool==='line') {this.startLine(p,tolerance);return;}
+    if (tool==='line') {this.startLine(p,tolerance,guideTolerance);return;}
     const hit=this.hit(p,tolerance);
     if (tool==='fillet') {
       const index=doc.objects.findIndex(s=>this.canEdit(s) && !s.layer_hidden && (s.type==='rectangle'||s.type==='polygon') && !s.source_id && !s.template &&
@@ -322,7 +326,7 @@ export class EditorStore {
         contour.offset_mm=this.offset;
         contour.offset_outward=this.outward;
         doc.objects.push(contour);
-        this.selected.set(doc.objects.length-1);
+        this.setSelected(doc.objects.length-1);
         this.publish(doc); this.commit(before);
         this.message.set('Контур создан');
       } catch (error) {
@@ -336,12 +340,15 @@ export class EditorStore {
       if (!this.inside(p)) return;
       const before=structuredClone(doc);
       doc.objects.push(templateShape(this.template(),...p));
-      this.selected.set(doc.objects.length-1);
+      this.setSelected(doc.objects.length-1);
       this.tool.set('cursor');
       this.publish(doc); this.commit(before);
       return;
     }
     if (tool==='cursor') {
+      if(this.shouldClearVertexSelection(p,tolerance)){
+        this.clearVertexSelection();return hit<0;
+      }
       const group=this.marqueeSelection();
       if (hit>=0 && group.has(doc.objects[hit].layer_id ?? -1)) {
         const roots=new Set(doc.objects.filter(s=>group.has(s.layer_id ?? -1) && !s.source_id &&
@@ -353,31 +360,70 @@ export class EditorStore {
       const selected=this.shape();
       if (selected && this.canEdit(selected) && !selected.template && !selected.source_id && selected.type!=='circle') {
         const handles=this.shapeVertices(selected);
-        const handle=handles.findIndex(q=>Math.hypot(q[0]-p[0],q[1]-p[1])<=tolerance);
+        const handle=nearestVertexIndex(handles,p,tolerance);
         if (handle>=0) {
-          this.gesture={kind:selected.type==='polygon'||selected.type==='polyline' ? 'vertex' : 'resize',start:p,original:structuredClone(selected),before:structuredClone(doc),handle};
+          this.vertexSelection.set(vertexSelectionAfterClick(this.vertexSelection(),handle,additiveVertex));
+          if(!additiveVertex)this.gesture={kind:selected.type==='polygon'||selected.type==='polyline' ? 'vertex' : 'resize',start:p,original:structuredClone(selected),before:structuredClone(doc),handle};
           return;
         }
       }
-      this.selected.set(hit>=0 ? hit : null);
+      this.clearVertexSelection();
+      this.setSelected(hit>=0 ? hit : null);
       if (hit>=0 && !doc.objects[hit].source_id && this.canEdit(doc.objects[hit])) {
         this.gesture={kind:'move',start:p,original:structuredClone(doc.objects[hit]),before:structuredClone(doc)};
       }
       return hit<0;
     }
     if (tool==='rectangle'||tool==='circle'){
-      const result=snapDrawingPoint(p,this.visibleGuides(),tolerance,doc.width_cm,doc.height_cm);
+      const result=snapDrawingPoint(p,this.visibleGuides(),guideTolerance,doc.width_cm,doc.height_cm);
       p=result.point;this.lineSnapMarker.set(result.snappedX||result.snappedY?p:null);
     }
     if (!this.inside(p)) return;
     const before=structuredClone(doc);
     const shape={...newShape(tool,[...p,...p] as Bounds),...this.style};
     doc.objects.push(shape);
-    this.selected.set(doc.objects.length-1);
+    this.setSelected(doc.objects.length-1);
     this.gesture={kind:'draw',start:p,original:structuredClone(shape),before};
     this.publish(doc);
   }
-  /** Double-click a rectangle corner to free its four vertices, or split an existing edge. */
+  /** A context click on a corner takes precedence over the body of the figure. */
+  shapeContextTarget(p:Point,tolerance:number):ShapeContextTarget|null {
+    const doc=this.document();
+    if(!doc||this.tool()!=='cursor'||this.gesture||this.groupGesture)return null;
+    const editable=(s:Shape|undefined):s is Shape=>!!s&&!s.template&&!s.source_id&&
+      (s.type==='rectangle'||s.type==='polygon'||s.type==='line'||s.type==='polyline')&&this.canEdit(s)&&!this.invalid().has(s.shape_id??'');
+    const vertex=(s:Shape):number=>nearestVertexIndex(this.shapeVertices(s),p,tolerance);
+    let index=this.selected()??-1,shape=doc.objects[index],handle=-1;
+    if(editable(shape))handle=vertex(shape);
+    if(handle<0){index=this.hit(p,tolerance);shape=doc.objects[index];if(!editable(shape))return null;handle=vertex(shape);}
+    if(handle>=0&&(index!==this.selected()||!this.vertexSelection().has(handle)))return null;
+    if(handle<0&&shape.type!=='rectangle')return null;
+    this.clearGuideSelection();this.clearMarqueeSelection();this.finishColorEdit();
+    this.setSelected(index);
+    const vertices=handle<0?[]:[...this.vertexSelection()];
+    const radiiMm=selectedVertexRadii(shape,vertices).map(({order,radiusCm})=>({order,radius:displayMillimetres(radiusCm)}));
+    return {layerId:shape.layer_id!,vertices,
+      enabled:vertices.length===0?!!rectangleAsPolygon(shape):removeShapeVertices(shape,vertices).kind!=='invalid',
+      radiiMm};
+  }
+
+  applyShapeContext(target:ShapeContextTarget):void {
+    const doc=this.document(),index=this.selected(),shape=this.shape();
+    if(!doc||index===null||!shape||shape.layer_id!==target.layerId||!target.enabled||this.tool()!=='cursor'||
+      this.gesture||this.groupGesture||shape.template||shape.source_id||!this.canEdit(shape))return;
+    if(!target.vertices.length){
+      const next=rectangleAsPolygon(shape);
+      if(next)this.commitVertexShapeChange(doc,index,shape,next);
+      return;
+    }
+    const selected=[...this.vertexSelection()];
+    if(selected.length!==target.vertices.length||selected.some((v,i)=>v!==target.vertices[i]))return;
+    const removal=removeShapeVertices(shape,target.vertices);
+    if(removal.kind==='delete')this.deleteSelected();
+    else if(removal.kind==='replace')this.commitVertexShapeChange(doc,index,shape,removal.shape);
+  }
+
+  /** Double-click a straight edge to insert a vertex, never convert by clicking a corner. */
   addVertex(p: Point,tolerance: number): void {
     this.finishColorEdit(); this.endGesture();
     const doc=this.document(), index=this.selected(), shape=this.shape();
@@ -386,17 +432,24 @@ export class EditorStore {
     const converted=shape.type==='rectangle'?rectangleAsPolygon(shape):null;
     if(shape.type==='rectangle'&&!converted)return;
     const original=converted?.vertices_cm??shape.vertices_cm??[];
-    const corner=!!converted&&original.some(v=>Math.hypot(v[0]-p[0],v[1]-p[1])<=tolerance);
-    if(converted&&!corner&&shape.radii_cm?.some(r=>r>1e-8)){
-      this.message.set('Двойной клик по углу переводит фигуру в режим свободных вершин');return;
+    if(original.some(v=>Math.hypot(v[0]-p[0],v[1]-p[1])<=tolerance))return;
+    if(converted&&shape.radii_cm?.some(r=>r>1e-8)){
+      this.message.set('Преобразуйте скруглённый прямоугольник через ПКМ');return;
     }
     const rounded=shape.type==='polygon'&&shape.radii_cm!==undefined;
     const inserted=rounded?(insertRoundedPolygonVertex(original,shape.radii_cm!,this.snapPoint(p,tolerance),tolerance)??
       insertRoundedPolygonVertex(original,shape.radii_cm!,p,tolerance)):null;
-    const points=corner?original:rounded?inserted?.vertices:insertPolygonVertex(original,this.snapPoint(p,tolerance),tolerance)??insertPolygonVertex(original,p,tolerance);
+    const points=rounded?inserted?.vertices:insertPolygonVertex(original,this.snapPoint(p,tolerance),tolerance)??insertPolygonVertex(original,p,tolerance);
     if (!points) return;
+    const next:Shape={...shape,type:'polygon',vertices_cm:points,coords:polygonBounds(points)};
+    if(inserted)next.radii_cm=inserted.radii;else delete next.radii_cm;
+    this.commitVertexShapeChange(doc,index,shape,next);
+  }
+
+  private commitVertexShapeChange(doc:CadDocument,index:number,shape:Shape,next:Shape):void {
     const before=structuredClone(doc);
-    if (shape.type==='rectangle') {
+    this.clearVertexSelection();
+    if (shape.type==='rectangle'&&next.type==='polygon') {
       // Preserve the last valid boundary of linked contours, even if an offset
       // temporarily fails; updateContours will regenerate them from the new shape.
       const parents=new Set<string>();
@@ -409,7 +462,7 @@ export class EditorStore {
           const previous=rectangleAsPolygon(child);
           if(previous)Object.assign(child,previous);
           else{
-            child.type='polygon';child.vertices_cm=points.map(v=>[...v] as Point);
+            child.type='polygon';child.vertices_cm=next.vertices_cm!.map(v=>[...v] as Point);
             child.coords=polygonBounds(child.vertices_cm);delete child.radii_cm;
           }
           if(child.shape_id)parents.add(child.shape_id);
@@ -417,9 +470,14 @@ export class EditorStore {
         }
       }
     }
-    shape.type='polygon';shape.vertices_cm=points;shape.coords=polygonBounds(points);
-    if(corner&&converted?.radii_cm)shape.radii_cm=converted.radii_cm;
-    else if(inserted)shape.radii_cm=inserted.radii;else delete shape.radii_cm;
+    doc.objects[index]=next;
+    // A segment cannot have a closed offset. Remove its dependent contours in
+    // the same history entry, preserving the source identity and remaining geometry.
+    if(next.type==='line'){
+      const descendants=dependentContourIds(doc.objects,shape.shape_id);
+      doc.objects=doc.objects.filter(s=>!descendants.has(s.shape_id??''));
+      this.setSelected(doc.objects.indexOf(next));
+    }
     this.publish(doc);this.commit(before);
     this.message.set('');
   }
@@ -428,13 +486,13 @@ export class EditorStore {
     const doc=this.document();
     return !!doc && x>=0 && y>=0 && x<=doc.width_cm && y<=doc.height_cm;
   }
-  pointerMove(p: Point,tolerance=0,freeEllipse=false): void {
-    if(this.tool()==='line'){this.hoverLine(p,tolerance);return;}
+  pointerMove(p: Point,tolerance=0,freeEllipse=false,guideTolerance=tolerance): void {
+    if(this.tool()==='line'){this.hoverLine(p,tolerance,guideTolerance);return;}
     if (this.groupGesture) {
       const doc=this.document(), g=this.groupGesture;
       if (!doc) return;
       const vertices=g.before.objects.filter(s=>g.roots.has(s.layer_id??-1)).flatMap(s=>this.shapeVertices(s));
-      const [dx,dy]=snapTranslationToGuides(vertices,[p[0]-g.start[0],p[1]-g.start[1]],this.visibleGuides(),tolerance);
+      const [dx,dy]=snapTranslationToGuides(vertices,[p[0]-g.start[0],p[1]-g.start[1]],this.visibleGuides(),guideTolerance);
       const original=new Map(g.before.objects.map(s=>[s.layer_id,s]));
       for (const s of doc.objects) {
         if (!g.roots.has(s.layer_id ?? -1)) continue;
@@ -451,15 +509,19 @@ export class EditorStore {
     if (!doc || !g || index===null) return;
     const s=doc.objects[index];
     if (!s) return;
+    if((g.kind==='vertex'||g.kind==='resize')&&!g.moved){
+      if(Math.hypot(p[0]-g.start[0],p[1]-g.start[1])<tolerance*.375)return;
+      g.moved=true;
+    }
     if (g.kind==='move') {
-      const [dx,dy]=snapTranslationToGuides(this.shapeVertices(g.original),[p[0]-g.start[0],p[1]-g.start[1]],this.visibleGuides(),tolerance);
+      const [dx,dy]=snapTranslationToGuides(this.shapeVertices(g.original),[p[0]-g.start[0],p[1]-g.start[1]],this.visibleGuides(),guideTolerance);
       const [a,b,c,d]=g.original.coords;
       s.coords=[a+dx,b+dy,c+dx,d+dy];
       if (g.original.type==='polygon'||g.original.type==='polyline') s.vertices_cm=g.original.vertices_cm!.map(([x,y])=>[x+dx,y+dy]);
     } else if (g.kind==='vertex') {
       let points=g.original.vertices_cm!.map(v=>[...v] as Point);
       const v=points[g.handle!],raw:Point=[v[0]+p[0]-g.start[0],v[1]+p[1]-g.start[1]];
-      const real=snapPointToGuides(raw,this.visibleGuides(),tolerance);
+      const real=snapPointToGuides(raw,this.visibleGuides(),guideTolerance);
       if(s.type==='polyline') points=movePolylineVertex(points,g.handle!,real.point,tolerance);
       else {
         const snapped=snapPolygonVertex(points,g.handle!,real,tolerance);
@@ -468,6 +530,7 @@ export class EditorStore {
         if(!snapped){this.message.set('Некорректное положение вершины');return;}
         points=snapped.vertices;
       }
+      if(s.type==='polyline'&&points.length!==g.original.vertices_cm!.length)this.clearVertexSelection();
       if (s.type==='polyline'&&!validPolyline(points)) {this.message.set('Некорректное положение вершины');return;}
       this.message.set('');
       s.vertices_cm=points;s.coords=polygonBounds(points);
@@ -475,24 +538,24 @@ export class EditorStore {
     } else if (g.kind==='draw') {
       const [sx,sy]=g.start;
       if(s.type==='circle'){
-        const result=ellipseDragBounds(g.start,p,this.visibleGuides(),tolerance,doc.width_cm,doc.height_cm,freeEllipse,g.circleSnapSide);
+        const result=ellipseDragBounds(g.start,p,this.visibleGuides(),guideTolerance,doc.width_cm,doc.height_cm,freeEllipse,g.circleSnapSide);
         g.circleSnapSide=freeEllipse?undefined:result.snapSide;
         s.coords=result.coords;
         this.lineSnapMarker.set(result.snappedX||result.snappedY?result.point:null);
       }else{
-        const result=snapDrawingPoint(p,this.visibleGuides(),tolerance,doc.width_cm,doc.height_cm,true);
+        const result=snapDrawingPoint(p,this.visibleGuides(),guideTolerance,doc.width_cm,doc.height_cm,true);
         s.coords=[sx,sy,...result.point];
         this.lineSnapMarker.set(result.snappedX||result.snappedY?result.point:null);
       }
     } else if (s.type==='line') {
       const ends=lineEnds(g.original);
-      ends[g.handle!]=this.snapPoint(p,tolerance);
+      ends[g.handle!]=this.snapPoint(p,guideTolerance);
       s.coords=[...ends[0],...ends[1]];
       s.angle=0;
     } else {
       const points=corners(g.original), anchor=points[(g.handle!+2)%4];
       const origin=center(g.original.coords);
-      const a=rotate(anchor,origin,-g.original.angle), q=rotate(this.snapPoint(p,tolerance),origin,-g.original.angle);
+      const a=rotate(anchor,origin,-g.original.angle), q=rotate(this.snapPoint(p,guideTolerance),origin,-g.original.angle);
       const localCenter: Point=[(a[0]+q[0])/2,(a[1]+q[1])/2];
       const nextCenter=rotate(localCenter,origin,g.original.angle);
       const w=Math.abs(q[0]-a[0])/2, h=Math.abs(q[1]-a[1])/2;
@@ -516,8 +579,8 @@ export class EditorStore {
     const doc=this.document(), index=this.selected();
     if(gesture.kind==='vertex'&&gesture.original.type==='polyline'&&doc&&index!==null){
       const shape=doc.objects[index],closed=shape?.vertices_cm&&closedPolylineVertices(shape.vertices_cm);
-      if(closed){shape.type='polygon';shape.vertices_cm=closed;shape.coords=polygonBounds(closed);
-        shape.direction='center';this.publish(doc);}
+      if(closed){this.clearVertexSelection();shape.type='polygon';shape.vertices_cm=closed;shape.coords=polygonBounds(closed);
+        shape.direction='inside';this.publish(doc);}
     }
     if (gesture.kind==='draw' && doc && index!==null) {
       this.lineSnapMarker.set(null);
@@ -527,7 +590,7 @@ export class EditorStore {
         const degenerate=shape.type==='line' ? Math.hypot(r-l,b-t)<1e-6 : r-l<1e-6 || b-t<1e-6;
         if (degenerate) {
           this.publish(before);
-          this.selected.set(null);
+          this.setSelected(null);
           return;
         }
       }
@@ -591,7 +654,7 @@ export class EditorStore {
   selectMarquee(from: Point,to: Point): void {
     const doc=this.document();
     if (!doc) return;
-    this.selected.set(null);
+    this.setSelected(null);
     this.clearGuideSelection();
     this.marqueeSelection.set(marqueeLayerIds(from,to,doc.objects,this.invalid()));
   }
@@ -636,21 +699,11 @@ export class EditorStore {
     const doc=this.document(), index=this.selected();
     if (!doc || index===null) return;
     const before=structuredClone(doc);
-    const removed=new Set<string>();
     const first=doc.objects[index];
     if (!this.canEdit(first)) return;
-    if (first.shape_id) removed.add(first.shape_id);
-    let changed=true;
-    while (changed) {
-      changed=false;
-      for (const s of doc.objects) {
-        if (s.source_id && removed.has(s.source_id) && s.shape_id && !removed.has(s.shape_id)) {
-          removed.add(s.shape_id); changed=true;
-        }
-      }
-    }
+    const removed=dependentContourIds(doc.objects,first.shape_id);
     doc.objects=doc.objects.filter((s,i)=>i!==index && !removed.has(s.shape_id ?? ''));
-    this.selected.set(null);
+    this.setSelected(null);
     this.publish(doc); this.commit(before);
   }
   private canEdit(shape: Shape): boolean {
@@ -660,7 +713,7 @@ export class EditorStore {
     const shape=this.document()?.objects[index];
     if (!shape || shape.layer_hidden) return;
     this.chooseTool('cursor');
-    this.selected.set(index);
+    this.setSelected(index);
   }
   renameLayer(id: number, name: string): void {
     this.finishColorEdit();
@@ -683,7 +736,7 @@ export class EditorStore {
     this.linkTarget=null;
     if (this.tool()==='link') this.tool.set('cursor');
     const selected=objects.findIndex(s=>s.layer_id===selectedId);
-    this.selected.set(selected<0 ? null : selected);
+    this.setSelected(selected<0 ? null : selected);
     this.publish({...doc,objects}); this.commit(before);
   }
   clearGuideSelection(): void {
@@ -782,7 +835,7 @@ export class EditorStore {
       const group=new Set(this.marqueeSelection());
       group.delete(shape.layer_id ?? -1); this.marqueeSelection.set(group);
     }
-    if (this.selected()===index && (shape.layer_hidden || shape.layer_locked)) this.selected.set(null);
+    if (this.selected()===index && (shape.layer_hidden || shape.layer_locked)) this.setSelected(null);
     this.publish(doc); this.commit(before);
   }
   private completeLink(p: Point,tolerance: number): void {
@@ -809,7 +862,7 @@ export class EditorStore {
       const before=structuredClone(doc);
       a.source_id=this.identify(b); this.identify(a);
       a.offset_mm=Math.abs(d)*10; a.offset_outward=d>0; a.direction='center';
-      this.tool.set('cursor'); this.selected.set(target); this.linkTarget=null;
+      this.tool.set('cursor'); this.setSelected(target); this.linkTarget=null;
       this.publish(doc); this.commit(before); this.message.set('');
     } catch (error) {
       console.warn('Не удалось связать контур',error);

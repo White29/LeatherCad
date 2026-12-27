@@ -1,6 +1,6 @@
-import {AfterViewInit, Component, ElementRef, HostListener, OnDestroy, ViewChild, effect, inject} from '@angular/core';
-import {EditorStore} from './editor-store';
-import {Guide, GuideAxis, guideDash, Shape} from './document';
+import {AfterViewInit, Component, ElementRef, HostListener, OnDestroy, ViewChild, effect, inject, signal} from '@angular/core';
+import {EditorStore, ShapeContextTarget} from './editor-store';
+import {Guide, GuideAxis, guideDash, selectedGuideColor, Shape} from './document';
 import {hitGuide, snapGuide, guideOffsetPosition, guideReference, guideHasPriority} from './guides';
 import {uniquePolylineVertices, sameVertex} from './polyline';
 import {roundedPolygonCorners} from './polygon-fillet';
@@ -8,6 +8,9 @@ import {isCrossingMarquee} from './marquee';
 import {Point, bounds, center, corners, lineEnds, strokePlacement} from './geometry';
 import {CadViewport, PIXELS_PER_CM, rulerTicks} from './cad-viewport';
 import {drawingColours, drawingContext, drawRuler, drawSheet} from './canvas-rulers';
+
+// Pointer hit testing and virtual axes stay at 8px; real guide attraction is slightly wider.
+const GUIDE_SNAP_SCREEN_PX=12;
 
 @Component({
   selector: 'lc-canvas',
@@ -17,20 +20,40 @@ import {drawingColours, drawingContext, drawRuler, drawSheet} from './canvas-rul
     <canvas #horizontal class="horizontal-ruler" aria-label="Горизонтальная линейка, мм"
       (pointerdown)="startGuide($event,'y')" (pointermove)="moveGuide($event)"
       (pointerup)="finishGuide($event)" (pointercancel)="cancelGuide($event)"
-      (lostpointercapture)="cancelGuide($event)" (contextmenu)="cancelFromContext($event)"></canvas>
+      (lostpointercapture)="cancelGuide($event)" (contextmenu)="suppressContext($event)"></canvas>
     <canvas #vertical class="vertical-ruler" aria-label="Вертикальная линейка, мм"
       (pointerdown)="startGuide($event,'x')" (pointermove)="moveGuide($event)"
       (pointerup)="finishGuide($event)" (pointercancel)="cancelGuide($event)"
-      (lostpointercapture)="cancelGuide($event)" (contextmenu)="cancelFromContext($event)"></canvas>
+      (lostpointercapture)="cancelGuide($event)" (contextmenu)="suppressContext($event)"></canvas>
     <canvas #canvas class="drawing" aria-label="Холст редактора" [attr.data-tool]="store.tool()"
       (pointerdown)="down($event)" (pointermove)="move($event)" (pointerleave)="store.leaveLine()" (dblclick)="doubleClick($event)"
       (pointerup)="up($event)" (pointercancel)="up($event)"
-      (lostpointercapture)="up($event)" (wheel)="wheel($event)" (contextmenu)="cancelFromContext($event)"></canvas>
+      (lostpointercapture)="up($event)" (wheel)="wheel($event)" (contextmenu)="openContextMenu($event)"></canvas>
     <div #guideBox class="guide-offset" hidden>
       <input #guideInput type="text" inputmode="decimal" aria-label="Guide offset, mm"
         (input)="editGuideOffset()" (keydown)="guideOffsetKey($event)" (blur)="finishOffsetInput()" />
       <span>\u043c\u043c</span>
-    </div>`,
+    </div>
+    @if (contextMenu(); as menu) {
+      <div class="shape-context-menu" role="menu" [style.left.px]="menu.x" [style.top.px]="menu.y"
+        (contextmenu)="suppressContext($event)">
+        <button type="button" role="menuitem" [disabled]="!menu.target.enabled"
+          [title]="menu.target.enabled?'':'Нельзя удалить вершины: останется некорректный контур'"
+          (click)="runContextAction(menu.target)">{{menu.target.vertices.length===0?'Преобразовать в многоугольник':menu.target.vertices.length===1?'Удалить вершину':'Удалить вершины'}}</button>
+        @if (menu.target.radiiMm.length) {
+          <div class="shape-context-info" role="note">
+            @if(menu.target.vertices.length===1){
+              Радиус скругления: {{menu.target.radiiMm[0].radius===0?'&lt; 0.001':menu.target.radiiMm[0].radius}} мм
+            } @else {
+              <div class="shape-context-radius-title">Радиусы скругления</div>
+              @for (item of menu.target.radiiMm; track item.order) {
+                <div class="shape-context-radius-row">Вершина {{item.order}}: {{item.radius===0?'&lt; 0.001':item.radius}} мм</div>
+              }
+            }
+          </div>
+        }
+      </div>
+    }`,
   styles: [`
     :host { display: grid; flex: 1; min-width: 0; min-height: 0;
       grid-template: var(--ruler-size) minmax(0, 1fr) / var(--ruler-size) minmax(0, 1fr); }
@@ -47,6 +70,18 @@ import {drawingColours, drawingContext, drawRuler, drawSheet} from './canvas-rul
     .guide-offset { position: fixed; z-index: 20; display: flex; align-items: center;
       gap: 4px; padding: 3px 5px; background: var(--ruler); color: var(--muted);
       border: 1px solid var(--rule); border-radius: 4px; font-size: 11px; pointer-events: none; }
+    .shape-context-menu { position: fixed; z-index: 31; width: 232px; max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); overflow-y: auto;
+      padding: 4px; background: var(--panel); color: var(--text); border: 1px solid var(--rule);
+      border-radius: 6px; box-shadow: 0 4px 14px #0004; }
+    .shape-context-menu button { display: block; width: 100%; padding: 7px 8px; text-align: left;
+      white-space: nowrap; border: 0; border-radius: 3px; background: transparent; color: inherit; cursor: pointer; }
+    .shape-context-menu button:hover:not(:disabled), .shape-context-menu button:focus-visible { background: var(--hover); }
+    .shape-context-menu button:disabled { opacity: .45; cursor: default; }
+    /* Informational footer: commands always belong above it. */
+    .shape-context-info { margin-top: 3px; border-top: 1px solid var(--rule); padding: 6px 8px 4px;
+      color: var(--muted); font-size: 12px; cursor: default; user-select: none; }
+    .shape-context-radius-title { margin-bottom: 4px; }
+    .shape-context-radius-row { padding: 2px 0; }
     .guide-offset[hidden] { display: none; }
     .guide-offset input { width: 65px; min-width: 0; height: 22px; box-sizing: border-box;
       padding: 2px 4px; color: inherit; background: transparent; border: 1px solid var(--rule); font: inherit; }
@@ -60,6 +95,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
   @ViewChild('guideBox') private guideBox!: ElementRef<HTMLDivElement>;
   @ViewChild('guideInput') private guideInput!: ElementRef<HTMLInputElement>;
   protected readonly store = inject(EditorStore);
+  readonly contextMenu=signal<{x:number;y:number;target:ShapeContextTarget}|null>(null);
   private readonly viewport = new CadViewport();
   private observer?: ResizeObserver;
   private frame = 0;
@@ -76,7 +112,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     effect(() => {
       this.store.document(); this.store.selected(); this.store.tool(); this.store.invalid(); this.store.theme();
       this.store.gridVisible(); this.store.selectedGuide(); this.store.guideLayer(); this.store.marqueeSelection();
-      this.store.linePreview(); this.store.lineSnapMarker(); this.store.lineAlignment(); this.store.vertexAlignment();
+      this.store.linePreview(); this.store.lineSnapMarker(); this.store.lineAlignment(); this.store.vertexAlignment();this.store.selectedVertices();
       this.schedule();
     });
   }
@@ -307,12 +343,13 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
   }
 
   down(event: PointerEvent): void {
-    if(event.button===2){event.preventDefault();this.cancelInteraction();return;}
+    if(event.button===2)return;
+    this.closeContextMenu();
     if (this.guideDrag || this.activePointer !== null || (event.button !== 0 && event.button !== 1)) return;
     if (event.button===0 && !event.shiftKey && this.store.tool()==='cursor' && !this.store.guideLayer().hidden) {
       const doc=this.store.document(), model=this.viewport.toModel(this.screen(event));
       const index=hitGuide(doc?.guides ?? [],model,6/this.viewport.scale);
-      if (doc && index!==null && guideHasPriority(index,this.store.hasSelectableShape(model,8/this.viewport.scale),event.ctrlKey,event.altKey,event.shiftKey)) {
+      if (doc && index!==null && (event.ctrlKey||event.altKey||!this.store.shouldClearVertexSelection(model,8/this.viewport.scale)) && guideHasPriority(index,this.store.hasSelectableShape(model,8/this.viewport.scale),event.ctrlKey,event.altKey,event.shiftKey)) {
         if (this.store.guidesEditable()) this.startGuide(event,doc.guides![index].axis,index);
         else {
           if(this.store.selectedGuide()!==index)this.hideGuideOffset();
@@ -331,7 +368,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     } else {
       const model=this.viewport.toModel(point);
       if(this.store.tool()==='circle')this.circlePointer=point;
-      if (this.store.pointerDown(model,8/this.viewport.scale)) {
+      if (this.store.pointerDown(model,8/this.viewport.scale,GUIDE_SNAP_SCREEN_PX/this.viewport.scale,event.shiftKey)) {
         this.marquee={start:model,startScreen:point,end:model,moved:false};
         this.schedule();
       }
@@ -374,16 +411,15 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
   @HostListener('document:keyup',['$event'])
   ellipseModifier(event:KeyboardEvent):void {
     if(event.key!=='Shift'||this.store.tool()!=='circle'||this.activePointer===null||this.panFrom||!this.circlePointer)return;
-    this.store.pointerMove(this.viewport.toModel(this.circlePointer),8/this.viewport.scale,event.shiftKey);
+    this.store.pointerMove(this.viewport.toModel(this.circlePointer),8/this.viewport.scale,event.shiftKey,GUIDE_SNAP_SCREEN_PX/this.viewport.scale);
   }
 
   move(event: PointerEvent): void {
-    if((event.buttons&2)!==0&&(this.guideDrag||this.activePointer!==null)){event.preventDefault();this.cancelInteraction();return;}
     if (this.guideDrag) {this.moveGuide(event); return;}
     if (this.activePointer===null) {
       const tool=this.store.tool(),p=this.viewport.toModel(this.screen(event)),tolerance=8/this.viewport.scale;
-      if(tool==='line')this.store.hoverLine(p,tolerance);
-      else if(tool==='circle'||tool==='rectangle')this.store.hoverShape(p,tolerance);
+      if(tool==='line')this.store.hoverLine(p,tolerance,GUIDE_SNAP_SCREEN_PX/this.viewport.scale);
+      else if(tool==='circle'||tool==='rectangle')this.store.hoverShape(p,GUIDE_SNAP_SCREEN_PX/this.viewport.scale);
       return;
     }
     if (event.pointerId !== this.activePointer) return;
@@ -395,16 +431,44 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
       this.schedule();
     } else {
       if(this.store.tool()==='circle')this.circlePointer=point;
-      this.store.pointerMove(this.viewport.toModel(point),8/this.viewport.scale,event.shiftKey);
+      this.store.pointerMove(this.viewport.toModel(point),8/this.viewport.scale,event.shiftKey,GUIDE_SNAP_SCREEN_PX/this.viewport.scale);
     }
   }
 
-  cancelFromContext(event:MouseEvent):void {
-    event.preventDefault();this.cancelInteraction();
+  suppressContext(event:MouseEvent):void {
+    event.preventDefault();
+  }
+
+  openContextMenu(event:MouseEvent):void {
+    event.preventDefault();
+    this.closeContextMenu();
+    if(this.activePointer!==null||this.guideDrag||this.store.tool()!=='cursor')return;
+    const target=this.store.shapeContextTarget(this.viewport.toModel(this.screen(event)),8/this.viewport.scale);
+    if(!target)return;
+    this.hideGuideOffset();
+    const height=Math.min(window.innerHeight-8,target.radiiMm.length?(target.vertices.length===1?82:82+target.radiiMm.length*22):48);
+    const x=Math.max(4,event.clientX-238),y=Math.max(4,Math.min(event.clientY,window.innerHeight-height));
+    this.contextMenu.set({x,y,target});
+  }
+
+  closeContextMenu():boolean {
+    if(!this.contextMenu())return false;
+    this.contextMenu.set(null);return true;
+  }
+
+  @HostListener('document:pointerdown',['$event'])
+  dismissContextMenu(event:PointerEvent):void {
+    if(!(event.target instanceof Element)||!event.target.closest('.shape-context-menu'))this.closeContextMenu();
+  }
+
+  runContextAction(target:ShapeContextTarget):void {
+    this.closeContextMenu();
+    this.store.applyShapeContext(target);
   }
 
   /** Release capture before reverting the draft, preventing a later mouse-up from committing it. */
   cancelInteraction():void {
+    this.closeContextMenu();
     this.cancelGuide();this.cancelMarquee();
     const id=this.activePointer;
     this.activePointer=null;this.circlePointer=null;this.panFrom=null;
@@ -416,6 +480,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
   }
 
   up(event: PointerEvent): void {
+    if(event.type==='pointerup'&&event.button===2)return;
     if (this.guideDrag) {
       if (event.type==='pointerup') this.finishGuide(event);
       else this.cancelGuide(event);
@@ -430,11 +495,11 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
       this.schedule();
     } else if (!this.panFrom) {
       if(this.store.tool()==='line'){
-        if(event.type==='pointerup')this.store.finishLineSegment(this.viewport.toModel(this.screen(event)),8/this.viewport.scale);
+        if(event.type==='pointerup')this.store.finishLineSegment(this.viewport.toModel(this.screen(event)),8/this.viewport.scale,GUIDE_SNAP_SCREEN_PX/this.viewport.scale);
         else this.store.cancelLinePointer();
       }else {
         if(event.type==='pointerup'&&(this.store.tool()==='rectangle'||this.store.tool()==='circle'))
-          this.store.pointerMove(this.viewport.toModel(this.screen(event)),8/this.viewport.scale,event.shiftKey);
+          this.store.pointerMove(this.viewport.toModel(this.screen(event)),8/this.viewport.scale,event.shiftKey,GUIDE_SNAP_SCREEN_PX/this.viewport.scale);
         this.store.endGesture();
       }
     }
@@ -446,7 +511,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
   }
 
   wheel(event: WheelEvent): void {
-    event.preventDefault();
+    event.preventDefault();this.closeContextMenu();
     if (!event.deltaY || this.marquee || this.guideDrag) return;
     this.viewport.zoomAt(this.screen(event), event.deltaY < 0 ? 1.2 : 1 / 1.2);
     this.schedule();
@@ -480,6 +545,12 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     doc.objects.forEach((s,i)=>{
       if (!s.layer_hidden && !invalid.has(s.shape_id ?? '')) this.paint(ctx,s,this.store.isObjectSelected(i),colours.selection);
     });
+    ctx.restore();
+    this.drawGuides(ctx,width,height);
+    this.drawMarquee(ctx,colours.selection);
+    this.drawLineAlignment(ctx,width,height,colours.guide);
+    this.drawLinePreview(ctx,colours.selection,colours.sheet);
+    // Interaction handles sit above all geometry and real/virtual guides.
     doc.objects.forEach((s,i)=>{
       if (s.layer_hidden || s.layer_locked || s.source_id || s.template || invalid.has(s.shape_id ?? '')) return;
       let handles: Point[]=[];
@@ -488,18 +559,20 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
         handles=s.type==='polyline' ? uniquePolylineVertices(s.vertices_cm ?? []) : s.type==='polygon' ? s.vertices_cm ?? [] : s.type==='rectangle' ? corners(s) : s.type==='line' ? lineEnds(s) : [];
       }
       handles.forEach(([x,y], cornerIndex)=>{
-        ctx.beginPath(); ctx.arc(x,y,5/this.viewport.scale,0,Math.PI*2);
         const rounded = this.store.tool()==='fillet' && (s.radii_cm?.[cornerIndex] ?? 0)>0;
-        ctx.fillStyle=rounded ? colours.selection : colours.sheet; ctx.fill();
-        ctx.strokeStyle=colours.selection; ctx.lineWidth=2/this.viewport.scale; ctx.stroke();
+        const index=s.type==='polyline'?(s.vertices_cm??[]).findIndex(v=>sameVertex(v,[x,y])):cornerIndex;
+        const active=this.store.tool()==='cursor'&&i===selected&&this.store.selectedVertices().has(index);
+        const accent=active?(theme==='dark'?'#e06b6b':'#d05757'):colours.selection;
+        this.drawVertexMarker(ctx,this.viewport.toScreen([x,y]),rounded?accent:colours.sheet,accent);
       });
     });
-    ctx.restore();
-    this.drawGuides(ctx,width,height);
-    this.drawMarquee(ctx,colours.selection);
-    this.drawLineAlignment(ctx,width,height,colours.guide);
-    this.drawLinePreview(ctx,colours.selection);
   }
+
+  private drawVertexMarker(ctx:CanvasRenderingContext2D,[x,y]:Point,fill:string,stroke:string):void {
+    ctx.save();ctx.beginPath();ctx.arc(x,y,5,0,Math.PI*2);
+    ctx.fillStyle=fill;ctx.fill();ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke();ctx.restore();
+  }
+
   private drawLineAlignment(ctx:CanvasRenderingContext2D,width:number,height:number,colour:string):void {
     const line=this.store.lineAlignment(),guides=line?[line]:this.store.vertexAlignment();
     if(!guides.length)return;
@@ -514,7 +587,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     ctx.restore();
   }
 
-  private drawLinePreview(ctx:CanvasRenderingContext2D,selectionColour:string):void {
+  private drawLinePreview(ctx:CanvasRenderingContext2D,selectionColour:string,sheetColour:string):void {
     const preview=this.store.linePreview(),marker=this.store.lineSnapMarker();
     if(preview){
       const from=this.viewport.toScreen(preview.from),to=this.viewport.toScreen(preview.to);
@@ -522,9 +595,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
       ctx.strokeStyle=selectionColour;ctx.lineWidth=1.5;ctx.stroke();ctx.restore();
     }
     if(marker){
-      const [x,y]=this.viewport.toScreen(marker);
-      ctx.save();ctx.strokeStyle=selectionColour;ctx.lineWidth=1.5;
-      ctx.beginPath();ctx.rect(x-4,y-4,8,8);ctx.stroke();ctx.restore();
+      this.drawVertexMarker(ctx,this.viewport.toScreen(marker),sheetColour,selectionColour);
     }
   }
 
@@ -544,10 +615,10 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     const guides=this.store.document()?.guides ?? [];
     const {color,style}=this.store.guideAppearance();
     ctx.save();
-    ctx.strokeStyle=color;ctx.setLineDash(guideDash(style));ctx.lineCap='butt';
+    ctx.setLineDash(guideDash(style));ctx.lineCap='butt';ctx.lineWidth=1;
     const draw=(guide: Guide, selected=false)=>{
-      ctx.lineWidth=selected?2:1;
-      const pixelOffset=selected?0:0.5;
+      ctx.strokeStyle=selected?selectedGuideColor(color):color;
+      const pixelOffset=0.5;
       const screen=this.viewport.toScreen(guide.axis==='x' ? [guide.position_cm,0] : [0,guide.position_cm]);
       ctx.beginPath();
       if (guide.axis==='x') {

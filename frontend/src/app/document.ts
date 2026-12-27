@@ -32,10 +32,18 @@ export interface Guide {
 /** Fixed topmost, non-geometric layer for ruler guides. */
 export type GuideStyle = 'solid' | 'dashed' | 'dash-dot';
 export interface GuideLayer {hidden: boolean; locked: boolean; color?: string; style?: GuideStyle;}
-export const DEFAULT_GUIDE_COLOR='#b8b8b8';
+export const DEFAULT_GUIDE_COLOR='#646464';
 export const GUIDE_STYLES:readonly GuideStyle[]=['solid','dashed','dash-dot'];
 export function guideAppearance(layer?:GuideLayer):{color:string;style:GuideStyle} {
   return {color:layer?.color??DEFAULT_GUIDE_COLOR,style:layer?.style??'solid'};
+}
+/** Render-only selection highlight: brighten neutral guides and tint colours toward white. */
+export function selectedGuideColor(color:string):string {
+  if(color.toLowerCase()===DEFAULT_GUIDE_COLOR)return '#ffffff';
+  const rgb=[1,3,5].map(i=>parseInt(color.slice(i,i+2),16));
+  const neutral=rgb.every(value=>value===rgb[0]);
+  const bright=rgb.map(value=>neutral?Math.min(255,value+71):Math.round(value+(255-value)*0.5));
+  return '#'+bright.map(value=>value.toString(16).padStart(2,'0')).join('');
 }
 export function guideDash(style:GuideStyle):number[] {
   return style==='dashed'?[8,5]:style==='dash-dot'?[8,4,1,4]:[];
@@ -75,7 +83,7 @@ export function newDocument(width: number, height: number): CadDocument {
 }
 export const DEFAULT_SHAPE_COLOR='#000000';
 export function newShape(type: ShapeType, coords: Bounds): Shape {
-  return {type, coords, color: DEFAULT_SHAPE_COLOR, thickness: 2, direction: type==='rectangle'||type==='circle' ? 'inside' : 'center', angle: 0};
+  return {type, coords, color: DEFAULT_SHAPE_COLOR, thickness: 2, direction: type==='line'||type==='polyline' ? 'center' : 'inside', angle: 0};
 }
 export function templateShape(kind: TemplateKind, x: number, y: number): Shape {
   const t = TEMPLATES[kind];

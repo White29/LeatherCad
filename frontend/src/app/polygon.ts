@@ -111,6 +111,23 @@ export function snapPolygonVertex(
   return null;
 }
 
+/** Hit the closest visible vertex; exact coincident points retain their first index. */
+export function nearestVertexIndex(points:readonly Vertex[],p:Vertex,tolerance:number):number {
+  let index=-1,nearest=tolerance;
+  points.forEach((v,i)=>{
+    const d=dist(v,p);
+    if(d<=tolerance&&(index<0||d<nearest)){index=i;nearest=d;}
+  });
+  return index;
+}
+
+/** Plain clicks replace the selection, Shift clicks toggle membership. */
+export function vertexSelectionAfterClick(current:ReadonlySet<number>,index:number,additive:boolean):Set<number> {
+  const next=additive?new Set(current):new Set<number>();
+  if(additive&&next.has(index))next.delete(index);else next.add(index);
+  return next;
+}
+
 /** Add a point projected exactly onto the chosen existing edge. */
 export function insertPolygonVertex(points: readonly Vertex[],p: Vertex,tolerance: number): Vertex[] | null {
   if (points.length>=MAX_VERTICES) return null;

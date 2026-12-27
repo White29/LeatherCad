@@ -79,3 +79,15 @@ test('virtual horizontal and vertical alignment releases outside its screen-scal
   assert.deepEqual(snap([2.15,3.18]).point,[2,3.18]);
   assert.equal(snap([9,3.12],false,false,[],null).alignment,null);
 });
+
+test('new closed polygons default inward, while open paths and saved outlines keep their direction',()=>{
+  assert.equal(newShape('polygon',[0,0,4,3]).direction,'inside');
+  assert.equal(newShape('polyline',[0,0,4,3]).direction,'center');
+  const vertices_cm=[[0,0],[4,0],[4,3],[0,3]];
+  const base={...newShape('polygon',polygonBounds(vertices_cm)),vertices_cm,layer_id:3};
+  for(const direction of ['inside','outside','center']){
+    const doc={...newDocument(20,20),objects:[{...base,direction}]};
+    assert.equal(decodeDocument(encodeDocument(doc)).objects[0].direction,direction);
+  }
+  assert.equal(offsetShape(base,2,true,2).direction,'center');
+});

@@ -10,6 +10,9 @@ import {decodeDocument, encodeDocument} from './document-codec';
 import {layerLabel} from './layers';
 import {FileFilter, FileSort, displayDate, displaySize, fileType, filterFiles, recentlyModified} from './home-files';
 
+/** Default size for a new file/project, in model centimetres. */
+const DEFAULT_SHEET_WIDTH_CM=30, DEFAULT_SHEET_HEIGHT_CM=20;
+
 @Component({
   selector:'lc-app',
   standalone:true,
@@ -58,8 +61,8 @@ export class AppComponent {
   readonly closingSave=signal(false);
   readonly renamingLayer=signal<number | null>(null);
   layerNameDraft='';
-  dialogWidth=100;
-  dialogHeight=70;
+  dialogWidth=DEFAULT_SHEET_WIDTH_CM;
+  dialogHeight=DEFAULT_SHEET_HEIGHT_CM;
   @ViewChild(CadCanvas) private canvas?: CadCanvas;
   @ViewChild('layerNameInput') set layerNameInput(input: ElementRef<HTMLInputElement> | undefined) {
     if (input) queueMicrotask(()=>{input.nativeElement.focus(); input.nativeElement.select();});
@@ -70,7 +73,7 @@ export class AppComponent {
       if (this.store.dirty()) this.closePrompt.set(true);
       else window.leatherCadDesktop?.approveClose();
     });
-    this.store.create(100,70);
+    this.store.create(DEFAULT_SHEET_WIDTH_CM,DEFAULT_SHEET_HEIGHT_CM);
     try {
       const theme=localStorage.getItem('leathercad-theme');
       if (theme==='light' || theme==='dark') this.store.theme.set(theme);
@@ -100,7 +103,7 @@ export class AppComponent {
     if (this.store.dirty() && !confirm('Вернуться на главный экран без сохранения проекта?')) return;
     try {
       await window.leatherCadDesktop?.reset();
-      this.store.create(100,70);
+      this.store.create(DEFAULT_SHEET_WIDTH_CM,DEFAULT_SHEET_HEIGHT_CM);
       this.home.set(true);
       this.settingsOpen.set(false);
       this.dialog.set(null);
@@ -139,6 +142,7 @@ export class AppComponent {
       if(this.renamingLayer()!==null){this.finishLayerRename(true);return;}
       if(this.home()){this.settingsOpen.set(false);return;}
       this.endLayerDrag();
+      if(this.canvas?.closeContextMenu())return;
       if(this.canvas)this.canvas.cancelInteraction();else this.store.cancelCurrentAction();
       return;
     }
@@ -155,7 +159,7 @@ export class AppComponent {
       // Let uncommitted dialog and layer-name text keep native text undo.
       if (this.dialog() || this.renamingLayer()!==null) return;
       event.preventDefault();
-      this.canvas?.cancelGuide(); this.canvas?.cancelMarquee(); this.store.undo();
+      this.canvas?.closeContextMenu(); this.canvas?.cancelGuide(); this.canvas?.cancelMarquee(); this.store.undo();
       return;
     }
     if (event.target instanceof HTMLElement && event.target.matches('input, select, textarea')) return;
@@ -163,7 +167,7 @@ export class AppComponent {
       event.preventDefault();
       this.beginLayerRename(this.store.shape()!);
     }
-    if (event.key==='Delete') {this.canvas?.cancelGuide();this.canvas?.cancelMarquee();this.store.deleteSelected();}
+    if (event.key==='Delete') {this.canvas?.closeContextMenu();this.canvas?.cancelGuide();this.canvas?.cancelMarquee();this.store.deleteSelected();}
   }
   /** Mouse activation must not leave a second focused tool highlighted. */
   releaseToolFocus(event:MouseEvent):void {
@@ -176,8 +180,8 @@ export class AppComponent {
   }
   showDialog(kind: 'new' | 'project' | 'resize' | 'templates'): void {
     const doc=this.store.document();
-    this.dialogWidth=kind==='resize' && doc ? doc.width_cm : 100;
-    this.dialogHeight=kind==='resize' && doc ? doc.height_cm : 70;
+    this.dialogWidth=kind==='resize' && doc ? doc.width_cm : DEFAULT_SHEET_WIDTH_CM;
+    this.dialogHeight=kind==='resize' && doc ? doc.height_cm : DEFAULT_SHEET_HEIGHT_CM;
     this.error.set('');
     if(kind==='project') this.projectName='';
     this.dialog.set(kind);

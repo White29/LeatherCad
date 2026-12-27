@@ -1,8 +1,8 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {polygonBounds,polygonLength,validPolygon,snapPolygonVertex,insertPolygonVertex,offsetPolygon,polygonContains}=require('../.contract-build/polygon.js');
+const {polygonBounds,polygonLength,validPolygon,snapPolygonVertex,nearestVertexIndex,vertexSelectionAfterClick,insertPolygonVertex,offsetPolygon,polygonContains}=require('../.contract-build/polygon.js');
 const {newShape,newDocument}=require('../.contract-build/document.js');
-const {corners,rectangleAsPolygon,boundaryDistance,lengthCm,offsetShape,updateContours}=require('../.contract-build/geometry.js');
+const {corners,rectangleAsPolygon,removeShapeVertices,dependentContourIds,selectedVertexRadii,vertexFilletRadius,boundaryDistance,lengthCm,offsetShape,updateContours}=require('../.contract-build/geometry.js');
 const {boundaryLimits}=require('../.contract-build/guides.js');
 const {marqueeLayerIds}=require('../.contract-build/marquee.js');
 const {decodeDocument,encodeDocument}=require('../.contract-build/document-codec.js');
@@ -141,4 +141,77 @@ test('polygon fillet persists, offsets and preserves corner identity when insert
   assert.deepEqual(inserted.vertices,[[0,0],[5,0],[10,0],[10,8],[0,8]]);
   assert.deepEqual(inserted.radii,[1,0,0,0,0]);assert.equal(insertRoundedPolygonVertex(vertices,[1,0,0,0],[.3,0],.1),null);
   assert.throws(()=>decodeDocument(JSON.stringify({...doc,objects:[{...shape,radii_cm:[1]}]})));
+});
+
+test('remove rectangle and polygon vertices while retaining identities, radii and a simple closed outline',()=>{
+  const base={...newShape('rectangle',[0,0,10,6]),angle:30,radii_cm:[.2,.3,.4,.5],layer_id:3,layer_name:'Base',shape_id:'base'};
+  const polygon=removeShapeVertices(base,[1]).shape;
+  assert.equal(polygon.type,'polygon');
+  assert.deepEqual(polygon.vertices_cm,corners(base).filter((_,i)=>i!==1));
+  assert.deepEqual(polygon.radii_cm,[.2,.4,.5]);
+  assert.equal(polygon.layer_id,base.layer_id);assert.equal(polygon.layer_name,base.layer_name);assert.equal(polygon.shape_id,base.shape_id);
+  assert.equal(polygon.color,base.color);assert.equal(polygon.direction,base.direction);
+  assert.deepEqual(polygon.coords,polygonBounds(polygon.vertices_cm));
+  assert.equal(removeShapeVertices(polygon,[0]).shape.type,'line');
+  const five=make([[0,0],[4,0],[10,0],[10,6],[0,6]],{radii_cm:[.1,0,.2,.3,.4]});
+  const four=removeShapeVertices(five,[1]).shape;
+  assert.deepEqual(four.vertices_cm,rect);assert.deepEqual(four.radii_cm,[.1,.2,.3,.4]);
+  assert.equal(five.vertices_cm.length,5);
+  assert.equal(removeShapeVertices(five,[-1]).kind,'invalid');
+  assert.equal(removeShapeVertices(five,[1.5]).kind,'invalid');
+  const invalid=make([[0,0],[4,0],[4,4],[2,4],[2,1],[1,1],[1,4],[0,4]]);
+  assert.equal(removeShapeVertices(invalid,[0]).kind,'invalid');
+  const child={...offsetShape(base,2,true,2),source_id:'base',shape_id:'child',layer_id:4,offset_mm:2,offset_outward:true};
+  const doc={...newDocument(20,20),objects:[polygon,rectangleAsPolygon(child)]};
+  assert.equal(updateContours(doc).size,0);assert.equal(doc.objects[1].vertices_cm.length,3);
+  assert.deepEqual(decodeDocument(encodeDocument(doc)),doc);
+});
+
+test('corner radius information uses the actual fitted radius and ignores sharp vertices',()=>{
+  const base={...newShape('rectangle',[0,0,10,6]),radii_cm:[1,0,2,0]};
+  assert.equal(vertexFilletRadius(base,0),1);assert.equal(vertexFilletRadius(base,1),null);
+  assert.equal(vertexFilletRadius(base,2),2);
+  assert.equal(vertexFilletRadius(base,4),null);
+  const cramped={...base,coords:[0,0,1,1],radii_cm:[2,2,2,2]};
+  assert.equal(vertexFilletRadius(cramped,0),.5);
+  const polygon=rectangleAsPolygon(base);
+  assert.equal(vertexFilletRadius(polygon,2),2);
+  assert.equal(vertexFilletRadius(polygon,1),null);
+  assert.equal(vertexFilletRadius(newShape('circle',[0,0,4,4]),0),null);
+});
+
+test('vertex clicks pick nearest handle and shift toggles without mutating earlier selection',()=>{
+  const points=[[0,0],[.1,0],[0,2],[0,0]];
+  assert.equal(nearestVertexIndex(points,[.08,0],.2),1);
+  assert.equal(nearestVertexIndex(points,[0,0],.2),0);
+  assert.equal(nearestVertexIndex(points,[2,2],.2),-1);
+  const a=vertexSelectionAfterClick(new Set(),0,false);
+  const b=vertexSelectionAfterClick(a,1,true);
+  assert.deepEqual([...a],[0]);assert.deepEqual([...b],[0,1]);
+  assert.deepEqual([...vertexSelectionAfterClick(b,0,true)],[1]);
+  assert.deepEqual([...vertexSelectionAfterClick(b,2,false)],[2]);
+});
+
+test('batch deletion preserves exact remaining vertices, converts to a segment and removes final endpoint',()=>{
+  const base={...newShape('rectangle',[0,0,10,6]),angle:30,radii_cm:[.2,.3,.4,.5],layer_id:3,layer_name:'Base',shape_id:'base'};
+  const points=corners(base);
+  const result=removeShapeVertices(base,[3,1]);
+  assert.equal(result.kind,'replace');assert.equal(result.shape.type,'line');
+  assert.deepEqual(result.shape.coords,[...points[0],...points[2]]);
+  assert.equal(result.shape.angle,0);assert.equal(result.shape.direction,'center');
+  assert.equal(result.shape.layer_id,3);assert.equal(result.shape.shape_id,'base');assert.equal(result.shape.layer_name,'Base');
+  assert.equal(result.shape.radii_cm,undefined);assert.equal(result.shape.vertices_cm,undefined);
+  assert.equal(removeShapeVertices(result.shape,[1]).kind,'delete');
+  assert.equal(removeShapeVertices(base,[0,1,2]).kind,'delete');
+  assert.equal(removeShapeVertices(base,[0,1,2,3]).kind,'delete');
+  assert.deepEqual(selectedVertexRadii(base,[3,0,2]),[{order:1,radiusCm:.5},{order:2,radiusCm:.2},{order:3,radiusCm:.4}]);
+  assert.deepEqual(selectedVertexRadii({...base,radii_cm:[.2,0,.4,.5]},[1,3,0]),[{order:2,radiusCm:.5},{order:3,radiusCm:.2}]);
+  const path={...newShape('polyline',[0,0,4,3]),vertices_cm:[[0,0],[4,0],[0,0],[4,3]],layer_id:6};
+  const segment=removeShapeVertices(path,[0]).shape;
+  assert.equal(segment.type,'line');assert.deepEqual(segment.coords,[4,0,4,3]);
+  const child={...offsetShape(base,2,true,2),source_id:'base',shape_id:'child',layer_id:4,offset_mm:2,offset_outward:true};
+  const nested={...child,source_id:'child',shape_id:'nested',layer_id:5};
+  assert.deepEqual([...dependentContourIds([base,nested,child],base.shape_id)],['child','nested']);
+  const doc={...newDocument(20,20),objects:[result.shape]};
+  assert.deepEqual(decodeDocument(encodeDocument(doc)),doc);
 });

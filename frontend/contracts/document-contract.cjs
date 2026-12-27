@@ -3,11 +3,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {decodeDocument, encodeDocument} = require('../.contract-build/document-codec.js');
-const {updateContours, lengthCm, strokePlacement} = require('../.contract-build/geometry.js');
+const {updateContours, lengthCm, strokePlacement, boundaryDistance, outlinePickDistance, hitOutlineIndex} = require('../.contract-build/geometry.js');
 const {newShape, templateDimensionsMm, templateShape, TEMPLATES, millimetresToCentimetres, displayMillimetres} = require('../.contract-build/document.js');
 const fixture = fs.readFileSync(path.join(__dirname, 'legacy-v1.json'), 'utf8');
 
-test('places rectangle and circle strokes inside by default, keeps lines centered and respects direction', () => {
+test('places closed shape strokes inside by default, keeps lines centered and respects direction', () => {
   for (const type of ['rectangle', 'circle', 'line']) {
     const shape = newShape(type, [0, 0, 10, 6]);
     assert.equal(shape.direction,type==='line'?'center':'inside');
@@ -71,4 +71,37 @@ test('figure size and fillet fields convert mm without changing centimetre stora
   assert.equal(displayMillimetres(0.318),3.18);
   assert.equal(displayMillimetres(0.0001),0.001);
   assert.equal(millimetresToCentimetres(1000000),100000);
+});
+
+test('cursor picks only outlines, with a fixed screen tolerance and actual stroke width',()=>{
+  const r={...newShape('rectangle',[0,0,10,8]),layer_id:1};
+  const empty=new Set(),hit=(shapes,p,tol=.2)=>hitOutlineIndex(shapes,p,tol,empty);
+  assert.equal(hit([r],[5,4]),-1);
+  assert.equal(hit([r],[5,.18]),0);
+  assert.equal(hit([r],[5,-.18]),0);
+  assert.equal(hit([r],[5,-.3]),-1);
+  const wide={...r,thickness:96/2.54,direction:'inside'};
+  assert.equal(hit([wide],[5,.9]),0);assert.equal(hit([wide],[5,1.3]),-1);
+  assert.equal(hit([{...wide,direction:'outside'}],[5,-.9]),0);
+  assert.equal(hit([{...wide,direction:'outside'}],[5,.5]),-1);
+  const round={...r,radii_cm:[2,2,2,2]};
+  assert.equal(hit([round],[0,0]),-1);
+  assert.equal(hit([round],[2-Math.SQRT2,2-Math.SQRT2]),0);
+  const rotated={...r,angle:90};
+  assert.equal(hit([rotated],[5,4]),-1);assert.equal(hit([rotated],[1,4]),0);
+  const ellipse=newShape('circle',[-10,-1,10,1]);
+  assert.ok(boundaryDistance(ellipse,[9,0])>.4);assert.equal(hit([ellipse],[9,0]),-1);
+  assert.equal(hit([ellipse],[10,0]),0);
+  assert.equal(hit([ellipse],[0,0]),-1);
+  const polygon={...newShape('polygon',[0,0,10,8]),vertices_cm:[[0,0],[10,0],[10,8],[0,8]]};
+  assert.equal(hit([polygon],[5,4]),-1);assert.equal(hit([polygon],[5,.18]),0);
+  const line=newShape('line',[0,0,10,0]);
+  assert.equal(hit([line],[5,.18]),0);assert.equal(hit([line],[5,1]),-1);
+  const template=templateShape('card',5,4);
+  assert.equal(hit([template],[5,4]),-1);
+  assert.equal(hit([r,{...r,layer_locked:true}],[5,0]),0);
+  assert.equal(hit([r,{...r,layer_hidden:true}],[5,0]),0);
+  assert.equal(hit([r,{...r,layer_id:2}],[5,0]),1);
+  assert.equal(hitOutlineIndex([{...r,shape_id:'invalid'}],[5,0],.2,new Set(['invalid'])),-1);
+  assert.equal(hitOutlineIndex([r,line],[5,0],.2,empty,true),0);
 });
