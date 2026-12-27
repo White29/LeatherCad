@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {boundaryLimits,snapGuide,hitGuide}=require('../.contract-build/guides.js');
+const {boundaryLimits,snapGuide,hitGuide,snapPointToGuides,snapTranslationToGuides}=require('../.contract-build/guides.js');
 const {newShape,newDocument}=require('../.contract-build/document.js');
 const {decodeDocument,encodeDocument}=require('../.contract-build/document-codec.js');
 const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-8,actual+' != '+expected);
@@ -51,4 +51,119 @@ test('fixed guide layer metadata persists without mixing guides into objects',()
   assert.deepEqual(decodeDocument(encodeDocument({...doc,guides:[]})).guide_layer,doc.guide_layer);
   for (const bad of [null,{}, {hidden:0,locked:false},{hidden:true,locked:'yes'},{hidden:true,locked:false,id:3}])
     assert.throws(()=>decodeDocument(JSON.stringify({...doc,guide_layer:bad})));
+});
+
+test('guide appearance is shared, optional, validated and preserved in saved documents',()=>{
+  const {guideAppearance,guideDash}=require('../.contract-build/document.js');
+  const doc=newDocument(20,20);
+  assert.deepEqual(guideAppearance(),{color:'#b8b8b8',style:'solid'});
+  assert.deepEqual(guideAppearance({hidden:false,locked:false}),guideAppearance());
+  for(const style of ['solid','dashed','dash-dot']){
+    const saved={...doc,guides:[{axis:'x',position_cm:2},{axis:'y',position_cm:3}],
+      guide_layer:{hidden:false,locked:false,color:'#123abc',style}};
+    assert.deepEqual(decodeDocument(encodeDocument(saved)),saved);
+    assert.deepEqual(guideAppearance(saved.guide_layer),{color:'#123abc',style});
+  }
+  assert.deepEqual(guideDash('solid'),[]);
+  assert.deepEqual(guideDash('dashed'),[8,5]);
+  assert.deepEqual(guideDash('dash-dot'),[8,4,1,4]);
+  for(const extra of [{color:'#123'},{color:22},{style:'dotted'},{style:null}])
+    assert.throws(()=>decodeDocument(JSON.stringify({...doc,guide_layer:{hidden:false,locked:false,...extra}})));
+});
+test('figure vertices snap to nearest guide on either axis and exact intersections',()=>{
+  const guides=[{axis:'x',position_cm:2},{axis:'x',position_cm:2.4},{axis:'y',position_cm:5}];
+  assert.deepEqual(snapPointToGuides([2.35,5.1],guides,.2),{point:[2.4,5],snappedX:true,snappedY:true});
+  assert.deepEqual(snapPointToGuides([2.1,10],guides,.2),{point:[2,10],snappedX:true,snappedY:false});
+  assert.deepEqual(snapPointToGuides([10,5.05],guides,.2),{point:[10,5],snappedX:false,snappedY:true});
+  assert.deepEqual(snapPointToGuides([10,10],guides,.2).point,[10,10]);
+  assert.deepEqual(snapPointToGuides([2.1,5.1],[],.2).point,[2.1,5.1]);
+});
+test('moving an entire shape snaps by vertices without altering geometry',()=>{
+  const guides=[{axis:'x',position_cm:4},{axis:'y',position_cm:6}];
+  const vertices=[[0,0],[4,0],[4,2],[0,2]];
+  const delta=snapTranslationToGuides(vertices,[.1,3.9],guides,.2);
+  assert.ok(Math.abs(delta[0])<1e-10);
+  assert.ok(Math.abs(delta[1]-4)<1e-10);
+  assert.deepEqual(snapTranslationToGuides(vertices,[2,2],guides,.2),[2,2]);
+});
+
+test('guide duplicate displacement uses millimetres and preserves drag direction',()=>{
+  const {guideOffsetPosition}=require('../.contract-build/guides.js');
+  assert.equal(guideOffsetPosition(10,1,'25'),12.5);
+  assert.equal(guideOffsetPosition(10,-1,'25'),7.5);
+  assert.equal(guideOffsetPosition(10,-1,'-2,5'),10.25);
+  for(const input of ['','-','.','1e9','Infinity','abc','123456789'])
+    assert.equal(guideOffsetPosition(10,1,input),null);
+});
+
+test('guide copies persist their reference, track source position and survive source deletion',()=>{
+  const {duplicateGuideAt,guideReference,moveGuideAt}=require('../.contract-build/guides.js');
+  const guides=duplicateGuideAt([{axis:'x',position_cm:2}],0,5,'base','copy');
+  const doc={...newDocument(20,20),guides};
+  assert.deepEqual(decodeDocument(encodeDocument(doc)),doc);
+  assert.equal(guideReference(guides[1],guides),2);
+  const moved=moveGuideAt(guides,0,3);
+  assert.equal(guideReference(moved[1],moved),3);assert.equal(moved[1].position_cm,5);
+  assert.equal(guideReference(moved[1],moved.slice(1)),3);
+  const edited=moveGuideAt(moved,1,7);
+  assert.equal(edited[1].guide_id,'copy');assert.equal(guideReference(edited[1],edited),3);
+  const second=duplicateGuideAt(edited,1,9,'unused','second');
+  assert.equal(guideReference(second[2],second),7);
+  assert.throws(()=>decodeDocument(JSON.stringify({...doc,guides:[guides[0],{...guides[1],guide_id:'base'}]})));
+  assert.throws(()=>decodeDocument(JSON.stringify({...doc,guides:[guides[0],{...guides[1],axis:'y'}]})));
+});
+
+
+test('rectangle and diagonal circle snap during drawing, Shift frees both axes',()=>{
+  const {snapDrawingPoint,snapCircleEnd,ellipseDragBounds}=require('../.contract-build/guides.js');
+  const guides=[{axis:'x',position_cm:2},{axis:'y',position_cm:3},{axis:'x',position_cm:7},{axis:'y',position_cm:8}];
+  const start=snapDrawingPoint([2.1,2.95],guides,.2,20,20).point;
+  assert.deepEqual(start,[2,3]);
+  assert.deepEqual(snapDrawingPoint([6.9,8.1],guides,.2,20,20,true).point,[7,8]);
+  const circle=ellipseDragBounds(start,[6.9,8.1],guides,.2,20,20,false);
+  assert.deepEqual(circle.coords,[2,3,7,8]);assert.equal(circle.snappedX,true);assert.equal(circle.snappedY,true);
+  assert.deepEqual(snapCircleEnd([7,8],[2.1,3.1],guides,.2,20,20).coords,[7,8,2,3]);
+  assert.deepEqual(snapCircleEnd([18,18],[21,21],[{axis:'x',position_cm:20.1}],.2,20,20).coords,[18,18,20,20]);
+  assert.deepEqual(ellipseDragBounds([5,4],[12,7],[],.2,20,20,false).coords,[5,4,10,9]);
+  assert.deepEqual(ellipseDragBounds([5,4],[12,7],[],.2,20,20,true).coords,[5,4,12,7]);
+  assert.deepEqual(ellipseDragBounds(start,[6.9,10],guides,.2,20,20,true).coords,[2,3,7,10]);
+  assert.deepEqual(ellipseDragBounds([10,10],[2,4],[],.2,20,20,false).coords,[10,10,3,3]);
+  assert.deepEqual(ellipseDragBounds([10,10],[2,4],[],.2,20,20,true).coords,[10,10,2,4]);
+  const {isEllipse}=require('../.contract-build/document.js');
+  assert.equal(isEllipse(newShape('circle',[0,0,2,2])),false);
+  assert.equal(isEllipse(newShape('circle',[0,0,2,3])),true);
+  const doc={...newDocument(20,20),objects:[newShape('circle',[0,0,2,3])]};
+  assert.deepEqual(decodeDocument(encodeDocument(doc)),doc);
+});
+test('circle preserves both guides selected at its start and holds compatible opposite snapping',()=>{
+  const {snapDrawingPoint,snapCircleEnd}=require('../.contract-build/guides.js');
+  const guides=[{axis:'x',position_cm:2},{axis:'y',position_cm:3},{axis:'x',position_cm:7},{axis:'y',position_cm:8},
+    {axis:'x',position_cm:7.25}];
+  const anchor=snapDrawingPoint([2.07,2.96],guides,.2,20,20);
+  assert.equal(anchor.snappedX,true);assert.equal(anchor.snappedY,true);
+  for(const p of [[6,9],[8,7],[7,10],[9,7],[4,9]]){
+    const circle=snapCircleEnd(anchor.point,p,guides,.2,20,20);
+    assert.deepEqual(circle.coords.slice(0,2),[2,3]);
+    assert.ok(Math.abs((circle.coords[2]-2)-(circle.coords[3]-3))<1e-8);
+  }
+  const exact=snapCircleEnd(anchor.point,[7.1,8.05],guides,.2,20,20);
+  assert.deepEqual(exact.coords,[2,3,7,8]);assert.equal(exact.snappedX,true);assert.equal(exact.snappedY,true);
+  const held=snapCircleEnd(anchor.point,[7.28,8.24],guides,.2,20,20,exact.snapSide);
+  assert.deepEqual(held.coords,[2,3,7,8]);
+  const released=snapCircleEnd(anchor.point,[8,9],guides,.2,20,20,held.snapSide);
+  assert.deepEqual(released.coords,[2,3,8,9]);
+  const reverse=snapCircleEnd([7,8],[2.05,3.02],guides,.2,20,20);
+  assert.deepEqual(reverse.coords,[7,8,2,3]);assert.equal(reverse.snappedX,true);assert.equal(reverse.snappedY,true);
+  const single=snapCircleEnd([2,3],[6.9,8], [{axis:'x',position_cm:7}],.2,20,20);
+  assert.deepEqual(single.coords,[2,3,7,8]);assert.equal(single.snappedX,true);assert.equal(single.snappedY,false);
+});
+
+test('selectable figures outrank coincident guides unless an explicit modifier requests the guide',()=>{
+  const {guideHasPriority}=require('../.contract-build/guides.js');
+  assert.equal(guideHasPriority(0,true),false);
+  assert.equal(guideHasPriority(0,false),true);
+  assert.equal(guideHasPriority(0,true,true),true);
+  assert.equal(guideHasPriority(0,true,false,true),true);
+  assert.equal(guideHasPriority(0,false,false,false,true),false);
+  assert.equal(guideHasPriority(null,false,true,true),false);
 });

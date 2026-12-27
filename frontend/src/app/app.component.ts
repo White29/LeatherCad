@@ -3,7 +3,7 @@ import {CadCanvas} from './cad-canvas';
 import {isUndoShortcut} from './shortcuts';
 import {EditorStore} from './editor-store';
 import {EditorIcon} from './editor-icon';
-import {Direction, Shape, TemplateKind, TEMPLATES, positive} from './document';
+import {Direction, GuideStyle, Shape, TemplateKind, TEMPLATES, templateDimensionsMm, millimetresToCentimetres, displayMillimetres, positive, isEllipse} from './document';
 import {bounds, lengthCm} from './geometry';
 import {RecentProject} from './desktop-bridge';
 import {decodeDocument, encodeDocument} from './document-codec';
@@ -27,6 +27,9 @@ export class AppComponent {
   private layerPointer: {id:number; pointerId:number; x:number; y:number; row:HTMLElement} | null=null;
   private suppressLayerClick=false;
   readonly templates=Object.entries(TEMPLATES) as [TemplateKind,typeof TEMPLATES[TemplateKind]][];
+  readonly templateDimensionsMm=templateDimensionsMm;
+  readonly displayMillimetres=displayMillimetres;
+  readonly isEllipse=isEllipse;
   readonly drawingTools = [
     {id: 'rectangle', label: 'Прямоугольник'},
     {id: 'circle', label: 'Круг'},
@@ -111,7 +114,13 @@ export class AppComponent {
       return;
     }
     if (event.key==='Escape') {
-      this.canvas?.cancelGuide(); this.canvas?.cancelMarquee(); this.endLayerDrag(); this.dialog.set(null); this.store.chooseTool('cursor'); return;
+      event.preventDefault();
+      if(this.dialog()){this.dialog.set(null);return;}
+      if(this.renamingLayer()!==null){this.finishLayerRename(true);return;}
+      if(this.home()){this.settingsOpen.set(false);return;}
+      this.endLayerDrag();
+      if(this.canvas)this.canvas.cancelInteraction();else this.store.cancelCurrentAction();
+      return;
     }
     if (this.home()) return;
     if (event.ctrlKey && event.key.toLowerCase()==='s') {event.preventDefault(); this.save();}
@@ -128,6 +137,15 @@ export class AppComponent {
       this.beginLayerRename(this.store.shape()!);
     }
     if (event.key==='Delete') {this.canvas?.cancelGuide();this.canvas?.cancelMarquee();this.store.deleteSelected();}
+  }
+  /** Mouse activation must not leave a second focused tool highlighted. */
+  releaseToolFocus(event:MouseEvent):void {
+    if(event.detail===0)return;
+    const target=event.target;
+    if(target instanceof Element){
+      const button=target.closest('.rail-button');
+      if(button instanceof HTMLElement&&document.activeElement===button)button.blur();
+    }
   }
   showDialog(kind: 'new' | 'resize' | 'templates'): void {
     const doc=this.store.document();
@@ -317,8 +335,9 @@ export class AppComponent {
     return Number((event.target as HTMLInputElement).value.replace(',','.'));
   }
   updateNumber(field: 'thickness' | 'angle' | 'offset' | 'radius', event: Event): void {
-    const value=this.number(event);
-    const valid=field==='angle' ? Number.isFinite(value) && Math.abs(value)<=1000000 :
+    const input=this.number(event);
+    const value=field==='radius' ? millimetresToCentimetres(input) : input;
+    const valid=field==='angle'  ? Number.isFinite(value) && Math.abs(value)<=1000000 :
       positive(value,field==='offset' ? 1000000 : 100000);
     if (!valid) {this.error.set('Некорректное значение параметра'); return;}
     this.error.set('');
@@ -332,17 +351,20 @@ export class AppComponent {
     }
   }
   updateSize(axis: 'width' | 'height', event: Event): void {
-    const s=this.store.shape(), value=this.number(event);
+    const s=this.store.shape(), value=millimetresToCentimetres(this.number(event));
     if (!s || !positive(value)) {this.error.set('Некорректный размер'); return;}
     const [l,t,r,b]=bounds(s.coords);
     this.error.set('');
-    if (s.type==='circle') {this.store.setSize(value,value); return;}
+    if (s.type==='circle'&&!isEllipse(s)) {this.store.setSize(value,value); return;}
     this.store.setSize(axis==='width' ? value : r-l,axis==='height' ? value : b-t);
   }
   updateDirection(event: Event): void {
     const direction=(event.target as HTMLSelectElement).value as Direction;
     if (!['inside','outside','center'].includes(direction)) return;
     this.store.edit({direction});
+  }
+  updateGuideStyle(event:Event):void {
+    this.store.setGuideLayerStyle((event.target as HTMLSelectElement).value as GuideStyle);
   }
   updateColor(event: Event): void {
     const value=(event.target as HTMLInputElement).value.trim();
@@ -363,7 +385,7 @@ export class AppComponent {
     const s=this.store.shape();
     if (!s) return 0;
     const [l,t,r,b]=bounds(s.coords);
-    return +(axis==='width' ? r-l : b-t).toFixed(4);
+    return displayMillimetres(axis==='width' ? r-l : b-t);
   }
   length(): string {
     const s=this.store.shape();
@@ -371,7 +393,7 @@ export class AppComponent {
   }
   thickness(): number {return this.store.shape()?.thickness ?? this.store.style.thickness;}
   angle(): number {return this.store.shape()?.angle ?? this.store.style.angle;}
-  color(): string {return this.store.shape()?.color ?? this.store.style.color;}
+  color(): string {return this.store.guideLayerSelected()?this.store.guideAppearance().color:this.store.shape()?.color ?? this.store.style.color;}
   direction(): Direction {return this.store.shape()?.direction ?? this.store.style.direction;}
   offset(): number {return this.store.shape()?.offset_mm ?? this.store.offset;}
   outward(): boolean {return this.store.shape()?.offset_outward ?? this.store.outward;}

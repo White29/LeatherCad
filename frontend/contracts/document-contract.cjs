@@ -4,14 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {decodeDocument, encodeDocument} = require('../.contract-build/document-codec.js');
 const {updateContours, lengthCm, strokePlacement} = require('../.contract-build/geometry.js');
-const {newShape} = require('../.contract-build/document.js');
+const {newShape, templateDimensionsMm, templateShape, TEMPLATES, millimetresToCentimetres, displayMillimetres} = require('../.contract-build/document.js');
 const fixture = fs.readFileSync(path.join(__dirname, 'legacy-v1.json'), 'utf8');
 
-test('places basic strokes on the boundary by default and respects direction', () => {
+test('places rectangle and circle strokes inside by default, keeps lines centered and respects direction', () => {
   for (const type of ['rectangle', 'circle', 'line']) {
     const shape = newShape(type, [0, 0, 10, 6]);
-    assert.equal(shape.direction, 'center');
-    assert.deepEqual(strokePlacement(shape, 2), {inset: 0, width: 2});
+    assert.equal(shape.direction,type==='line'?'center':'inside');
+    assert.deepEqual(strokePlacement(shape, 2), {inset: type==='line'?0:1, width: 2});
   }
   const shape = newShape('rectangle', [10, 6, 0, 0]);
   assert.deepEqual(strokePlacement({...shape, direction: 'inside'}, 2), {inset: 1, width: 2});
@@ -41,4 +41,26 @@ test('rejects missing and cyclic references', () => {
   doc.objects[1].source_id = 'base';
   Object.assign(doc.objects[0], {source_id:'contour', offset_mm:3, offset_outward:true});
   assert.throws(() => decodeDocument(JSON.stringify(doc)));
+});
+
+test('template display rounds millimetres without altering model geometry',()=>{
+  assert.equal(templateDimensionsMm('card'),'85.6 × 53.98 мм');
+  assert.equal(templateDimensionsMm('passport'),'125 × 88 мм');
+  assert.equal(templateDimensionsMm('banknote'),'157 × 69 мм');
+  for(const kind of ['card','passport','banknote']){
+    const shape=templateShape(kind,0,0), t=TEMPLATES[kind];
+    assert.equal(shape.coords[2]-shape.coords[0],t.width);
+    assert.equal(shape.coords[3]-shape.coords[1],t.height);
+  }
+});
+
+test('figure size and fillet fields convert mm without changing centimetre storage',()=>{
+  assert.ok(Math.abs(millimetresToCentimetres(85.6)-8.56)<1e-12);
+  assert.ok(Math.abs(millimetresToCentimetres(53.98)-5.398)<1e-12);
+  assert.ok(Math.abs(millimetresToCentimetres(3.18)-0.318)<1e-12);
+  assert.equal(displayMillimetres(8.56),85.6);
+  assert.equal(displayMillimetres(5.398),53.98);
+  assert.equal(displayMillimetres(0.318),3.18);
+  assert.equal(displayMillimetres(0.0001),0.001);
+  assert.equal(millimetresToCentimetres(1000000),100000);
 });

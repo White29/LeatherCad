@@ -1,9 +1,12 @@
-import {Guide, GuideAxis, Shape} from './document';
+import {Bounds, Guide, GuideAxis, Shape} from './document';
 import {Point, bounds, center, fitRadii, lineEnds, rotate} from './geometry';
+import {roundedPolygonLimits} from './polygon-fillet';
 
 /** True extrema of the nominal shape boundary, including rotated rounded arcs. */
 export function boundaryLimits(shape: Shape, axis: GuideAxis): [number, number] {
   const component=axis==='x' ? 0 : 1;
+  if(shape.type==='polygon')return roundedPolygonLimits(shape.vertices_cm??[],shape.radii_cm??[],component);
+  if (shape.type==='polyline') {const values=shape.vertices_cm!.map(p=>p[component]);return [Math.min(...values),Math.max(...values)];}
   const [l,t,r,b]=bounds(shape.coords), origin=center(shape.coords);
   const a=shape.angle*Math.PI/180;
   if (shape.type==='circle') {
@@ -49,7 +52,12 @@ export function snapGuide(axis: GuideAxis, position: number, shapes: Shape[], in
   return nearest;
 }
 
-/** Find a guide for Alt-drag without stealing regular figure clicks. */
+/** Ordinary clicks prefer a selectable figure; Alt moves the guide, Ctrl duplicates it. */
+export function guideHasPriority(index:number|null,shapeHit:boolean,ctrl=false,alt=false,shift=false):boolean {
+  return index!==null&&!shift&&(ctrl||alt||!shapeHit);
+}
+
+/** Find the nearest guide without deciding priority over shapes. */
 export function hitGuide(guides: readonly Guide[], p: Point, tolerance: number): number | null {
   let result: number | null=null, distance=tolerance;
   guides.forEach((g,i)=>{
@@ -57,4 +65,97 @@ export function hitGuide(guides: readonly Guide[], p: Point, tolerance: number):
     if (d<=distance) {result=i; distance=d;}
   });
   return result;
+}
+
+/** The nearest visible guide on each axis; both axes produce an exact intersection. */
+export function snapPointToGuides(point: Point,guides: readonly Guide[],tolerance: number):
+    {point:Point; snappedX:boolean; snappedY:boolean} {
+  const result:Point=[...point],dist=[tolerance,tolerance],snapped=[false,false];
+  if (tolerance>=0) for(const guide of guides){
+    const i=guide.axis==='x' ? 0 : 1,d=Math.abs(guide.position_cm-point[i]);
+    if (d<=dist[i]) {result[i]=guide.position_cm;dist[i]=d;snapped[i]=true;}
+  }
+  return {point:result,snappedX:snapped[0],snappedY:snapped[1]};
+}
+/** Snap translated vertices without deforming an entire shape or group. Prefer one intersection. */
+export function snapTranslationToGuides(vertices: readonly Point[],delta: Point,guides: readonly Guide[],tolerance: number): Point {
+  let bestX=0,bestY=0,distX=Infinity,distY=Infinity,intersection:Point|null=null,bestIntersection=Infinity;
+  for(const v of vertices){
+    const p:Point=[v[0]+delta[0],v[1]+delta[1]],s=snapPointToGuides(p,guides,tolerance);
+    const dx=s.point[0]-p[0],dy=s.point[1]-p[1];
+    if(s.snappedX&&s.snappedY&&Math.hypot(dx,dy)<bestIntersection){
+      intersection=[dx,dy];bestIntersection=Math.hypot(dx,dy);
+    }
+    if(s.snappedX&&Math.abs(dx)<distX){bestX=dx;distX=Math.abs(dx);}
+    if(s.snappedY&&Math.abs(dy)<distY){bestY=dy;distY=Math.abs(dy);}
+  }
+  return [delta[0]+(intersection?.[0]??bestX),delta[1]+(intersection?.[1]??bestY)];
+}
+
+/** Positive input follows the drag direction, negative input reverses it. */
+export function guideOffsetPosition(initial:number,direction:number,text:string):number|null {
+  const value=text.trim().replace(',','.');
+  if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value))return null;
+  const position=initial+(direction<0?-1:1)*Number(value)/10;
+  return Number.isFinite(position)&&Math.abs(position)<=1000000?position:null;
+}
+
+/** A copy remembers its source and keeps the last reference if the source is removed. */
+export function guideReference(guide:Guide,guides:readonly Guide[]):number|null {
+  if(guide.copy_origin_cm===undefined)return null;
+  return (guide.copy_source_id?guides.find(g=>g.guide_id===guide.copy_source_id&&g.axis===guide.axis)?.position_cm:undefined)??guide.copy_origin_cm;
+}
+
+export function duplicateGuideAt(guides:readonly Guide[],index:number,position:number,sourceId:string,copyId:string):Guide[] {
+  const source=guides[index];
+  if(!source||!Number.isFinite(position)||Math.abs(position)>1000000||Math.abs(position-source.position_cm)<=1e-8)return [...guides];
+  const id=source.guide_id??sourceId;
+  return [...guides.map((g,i)=>i===index?{...g,guide_id:id}:g),
+    {axis:source.axis,position_cm:position,guide_id:copyId,copy_source_id:id,copy_origin_cm:source.position_cm}];
+}
+
+/** Preserve identity and update the remembered origin of direct copies. */
+export function moveGuideAt(guides:readonly Guide[],index:number,position:number):Guide[] {
+  const old=guides[index];
+  if(!old||!Number.isFinite(position)||Math.abs(position)>1000000)return [...guides];
+  return guides.map((g,i)=>i===index?{...g,position_cm:position}:
+    old.guide_id&&g.copy_source_id===old.guide_id?{...g,copy_origin_cm:position}:g);
+}
+
+/** Use only guides inside the sheet; preserve the exact snapped coordinate. */
+export function snapDrawingPoint(point:Point,guides:readonly Guide[],tolerance:number,width:number,height:number,clamp=false) {
+  const p:Point=clamp?[Math.max(0,Math.min(width,point[0])),Math.max(0,Math.min(height,point[1]))]:point;
+  return snapPointToGuides(p,guides.filter(g=>g.position_cm>=0&&g.position_cm<=(g.axis==='x'?width:height)),tolerance);
+}
+
+
+/** Fixed initial corner; working pointer stays on a square diagonal. */
+export function snapCircleEnd(start:Point,p:Point,guides:readonly Guide[],tolerance:number,width:number,height:number,
+  previousSide?:number):{point:Point;snappedX:boolean;snappedY:boolean;coords:Bounds;snapSide?:number} {
+  const result=snapDrawingPoint(p,guides,tolerance,width,height,true),[x,y]=result.point,[sx,sy]=start;
+  const dx=x<sx?-1:1,dy=y<sy?-1:1;
+  const isSnapped=(axis:GuideAxis,value:number)=>guides.some(g=>g.axis===axis&&Math.abs(g.position_cm-value)<=1e-8);
+  const limit=Math.max(0,Math.min(dx<0?sx:width-sx,dy<0?sy:height-sy));
+  const rawX=Math.max(0,Math.min(width,p[0])),rawY=Math.max(0,Math.min(height,p[1]));
+  const base=Math.min((Math.abs(rawX-sx)+Math.abs(rawY-sy))/2,limit);
+  const candidates=guides.flatMap(g=>{
+    const side=g.axis==='x'?(g.position_cm-sx)*dx:(g.position_cm-sy)*dy;
+    return side>1e-8&&side<=limit+1e-8?[Math.min(side,limit)]:[];
+  }).map(side=>({side,distance:Math.abs(side-base),
+    count:Number(isSnapped('x',sx+dx*side))+Number(isSnapped('y',sy+dy*side))}));
+  const nearby=candidates.filter(c=>c.distance<=tolerance)
+    .sort((a,b)=>b.count-a.count||a.distance-b.distance||a.side-b.side);
+  const held=previousSide===undefined?undefined:candidates.find(c=>Math.abs(c.side-previousSide)<=1e-8&&c.distance<=tolerance*1.35);
+  const chosen=held&&(!nearby[0]||held.count>=nearby[0].count)?held:nearby[0];
+  const side=chosen?.side??base,point:Point=[sx+dx*side,sy+dy*side];
+  return {point,snappedX:isSnapped('x',point[0]),snappedY:isSnapped('y',point[1]),coords:[sx,sy,...point],
+    ...(chosen?{snapSide:chosen.side}:{})};
+}
+
+/** Shift suspends the square constraint, preserving the initial corner and guide snapping. */
+export function ellipseDragBounds(start:Point,p:Point,guides:readonly Guide[],tolerance:number,width:number,height:number,
+  free:boolean,previousSide?:number):{point:Point;snappedX:boolean;snappedY:boolean;coords:Bounds;snapSide?:number} {
+  if(!free)return snapCircleEnd(start,p,guides,tolerance,width,height,previousSide);
+  const result=snapDrawingPoint(p,guides,tolerance,width,height,true);
+  return {...result,coords:[...start,...result.point]};
 }

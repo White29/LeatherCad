@@ -72,16 +72,34 @@
 
   <section class="parameter-bar" aria-label="Параметры">
       <span class="parameter-title">Параметры</span>
-      @if (store.tool()!=='cursor' || store.shape()) {
+      @if (store.tool()==='cursor' && store.guideLayerSelected()) {
+        <h2>Направляющие</h2>
+        <div class="color-control">
+          <label>Цвет
+            <input type="color" [value]="color()"
+              (input)="updateColor($event)" (change)="finishColor($event)" (blur)="finishColor($event)">
+          </label>
+          <input class="hex-color" type="text" aria-label="Цвет HEX" maxlength="7" spellcheck="false"
+            [value]="color()"
+            (input)="updateColor($event)" (blur)="finishColor($event)">
+        </div>
+        <label>Стиль
+          <select [value]="store.guideAppearance().style" (change)="updateGuideStyle($event)">
+            <option value="solid">Сплошная</option>
+            <option value="dashed">Пунктирная</option>
+            <option value="dash-dot">Штрихпунктирная</option>
+          </select>
+        </label>
+      } @else if (store.tool()!=='cursor' || store.shape()) {
       @if (store.tool()==='pan') {
         <h2>Панорама</h2>
         <p>Потяните холст для перемещения. Колесо меняет масштаб вокруг указателя.</p>
       } @else if (store.tool()==='fillet') {
         <h2>Скругление</h2>
-        <label>Радиус, см
-          <input type="number" min="0" step="any" [value]="store.radius" (change)="updateNumber('radius',$event)">
+        <label>Радиус, мм
+          <input type="number" min="0" step="any" [value]="displayMillimetres(store.radius)" (change)="updateNumber('radius',$event)">
         </label>
-        <p>Нажмите на угол прямоугольника. Повторный клик убирает скругление.</p>
+        <p>Нажмите на угол прямоугольника или многоугольника. Повторный клик убирает скругление.</p>
       } @else if (store.tool()==='contour') {
         <h2>Контур</h2>
         <label>Отступ, мм
@@ -101,13 +119,13 @@
         <h2>{{layerLabel(store.shape()!)}}</h2>
       } @else {
         @if (store.shape(); as shape) {
-          <h2>{{shape.type==='rectangle' ? 'Прямоугольник' : shape.type==='circle' ? 'Круг' : 'Отрезок'}}</h2>
-          @if (!shape.template && !shape.source_id && shape.type!=='line') {
-            <label>{{shape.type==='circle' ? 'Диаметр, см' : 'Ширина, см'}}
+          <h2>{{shape.type==='polyline' ? 'Ломаная' : shape.type==='polygon' ? 'Многоугольник' : shape.type==='rectangle' ? 'Прямоугольник' : shape.type==='circle' ? (isEllipse(shape) ? 'Эллипс' : 'Круг') : 'Отрезок'}}</h2>
+          @if (!shape.template && !shape.source_id && shape.type!=='line' && shape.type!=='polygon' && shape.type!=='polyline') {
+            <label>{{shape.type==='circle' && !isEllipse(shape) ? 'Диаметр, мм' : 'Ширина, мм'}}
               <input type="number" min="0" step="any" [value]="size('width')" (change)="updateSize('width',$event)">
             </label>
-            @if (shape.type==='rectangle') {
-              <label>Высота, см
+            @if (shape.type==='rectangle' || isEllipse(shape)) {
+              <label>Высота, мм
                 <input type="number" min="0" step="any" [value]="size('height')" (change)="updateSize('height',$event)">
               </label>
             }
@@ -134,7 +152,7 @@
           <label>Поворот, °
             <input type="number" step="any" [value]="angle()" (change)="updateNumber('angle',$event)">
           </label>
-          @if (store.shape()?.type!=='line') {
+          @if (store.shape()?.type!=='line' && store.shape()?.type!=='polyline') {
             <label>Положение линии
               <select [value]="direction()" (change)="updateDirection($event)">
                 <option value="inside">Внутрь</option><option value="outside">Наружу</option><option value="center">По центру</option>
@@ -154,13 +172,15 @@
           </div>
         }
       }
+      @if (store.tool()==='line') { <p>ЛКМ добавляет вершину, Esc или ПКМ завершает линию.</p> }
+      @if (store.tool()==='circle') { <p>Shift + ЛКМ — свободный эллипс.</p> }
       @if (store.message()) { <p role="status">{{store.message()}}</p> }
       @if (store.invalid().size) { <p class="warning">Не помещается контуров: {{store.invalid().size}}</p> }
       }
   </section>
 
   <div class="workarea">
-    <aside class="tools" aria-label="Инструменты">
+    <aside class="tools" aria-label="Инструменты" (click)="releaseToolFocus($event)">
       <div class="tool-group" role="group" aria-label="Навигация">
         <button class="rail-button" title="Выбор" aria-label="Выбор" [attr.aria-pressed]="store.tool()==='cursor'"
           (click)="store.chooseTool('cursor')"><lc-icon name="cursor"/></button>
@@ -250,7 +270,7 @@
           <h2 id="dialog-title">Шаблоны</h2>
           @for (item of templates; track item[0]) {
             <button class="template-option" (click)="chooseTemplate(item[0])">
-              <span>{{item[1].label}}</span><small>{{item[1].width*10}} × {{item[1].height*10}} мм</small>
+              <span>{{item[1].label}}</span><small>{{templateDimensionsMm(item[0])}}</small>
             </button>
           }
         } @else {

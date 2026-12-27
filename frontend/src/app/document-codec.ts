@@ -1,5 +1,8 @@
-import {Bounds, CadDocument, Direction, Guide, GuideAxis, Shape, ShapeType, TemplateKind, templateShape} from './document';
+import {Bounds, CadDocument, Direction, Guide, GuideAxis, GUIDE_STYLES, Shape, ShapeType, Vertex, TemplateKind, templateShape} from './document';
 import {validLayerName} from './layers';
+import {MAX_VERTICES, polygonBounds, validPolygon} from './polygon';
+import {validPolyline, closedPolylineVertices} from './polyline';
+import {fitPolygonRadii} from './polygon-fillet';
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Ожидался объект');
@@ -32,9 +35,9 @@ export function decodeDocument(text: string): CadDocument {
   if (!Array.isArray(raw['objects'])) throw new Error('Некорректный список фигур');
   const objects=raw['objects'].map((entry: unknown): Shape=>{
     const obj=record(entry);
-    checkFields(obj,['type','coords','color','thickness','direction','angle','radii_cm','template',
+    checkFields(obj,['type','coords','vertices_cm','color','thickness','direction','angle','radii_cm','template',
       'shape_id','source_id','offset_mm','offset_outward','layer_id','layer_name','layer_hidden','layer_locked']);
-    const type=oneOf<ShapeType>(obj['type'],['rectangle','circle','line']);
+    const type=oneOf<ShapeType>(obj['type'],['rectangle','circle','line','polygon','polyline']);
     const c=obj['coords'];
     if (!Array.isArray(c) || c.length!==4) throw new Error('Некорректные координаты');
     const coords=c.map(v=>number(v,-1000000,1000000)) as Bounds;
@@ -43,6 +46,27 @@ export function decodeDocument(text: string): CadDocument {
     const shape: Shape={type,coords,color,thickness:number(obj['thickness'] ?? 2,0.000001,100000),
       direction:oneOf<Direction>(obj['direction'] ?? 'inside',['inside','outside','center']),
       angle:((number(obj['angle'] ?? 0,-1e9,1e9)%360)+360)%360};
+    if (type==='polygon' || type==='polyline') {
+      const vertices=obj['vertices_cm'];
+      if (!Array.isArray(vertices) || vertices.length<(type==='polygon' ? 3 : 2) || vertices.length>MAX_VERTICES ||
+          (type==='polyline'&&obj['radii_cm']!==undefined) || obj['template']!==undefined) throw new Error('Некорректный многоугольник');
+      const points=vertices.map((v:unknown):Vertex=>{
+        if (!Array.isArray(v)||v.length!==2) throw new Error('Некорректная вершина');
+        return [number(v[0],-1000000,1000000),number(v[1],-1000000,1000000)];
+      });
+      if (!(type==='polygon' ? validPolygon(points) : validPolyline(points))) throw new Error('Некорректные вершины');
+      shape.vertices_cm=points;shape.coords=polygonBounds(points);
+      if(type==='polygon'&&obj['radii_cm']!==undefined){
+        const radii=obj['radii_cm'];
+        if(!Array.isArray(radii)||radii.length!==points.length)throw new Error('Некорректные радиусы многоугольника');
+        shape.radii_cm=fitPolygonRadii(points,radii.map(v=>number(v,0,2000000)));
+      }
+      if (type==='polyline') {
+        shape.direction='center';
+        const closed=closedPolylineVertices(points);
+        if(closed){shape.type='polygon';shape.vertices_cm=closed;shape.coords=polygonBounds(closed);}
+      }
+    } else if (obj['vertices_cm']!==undefined) throw new Error('Вершины допустимы только у многоугольника или ломаной');
     if (obj['layer_id'] !== undefined) {
       const id=number(obj['layer_id'],1,Number.MAX_SAFE_INTEGER);
       if (!Number.isSafeInteger(id)) throw new Error('Некорректный номер слоя');
@@ -72,7 +96,7 @@ export function decodeDocument(text: string): CadDocument {
     }
     if (obj['shape_id'] !== undefined) shape.shape_id=identifier(obj['shape_id']);
     if (obj['source_id'] !== undefined) {
-      if (!shape.shape_id || shape.template || type === 'line' || typeof obj['offset_outward'] !== 'boolean') {
+      if (!shape.shape_id || shape.template || type === 'line' || type==='polyline' || typeof obj['offset_outward'] !== 'boolean') {
         throw new Error('Некорректная связь контура');
       }
       shape.source_id=identifier(obj['source_id']);
@@ -109,15 +133,46 @@ export function decodeDocument(text: string): CadDocument {
     if (!Array.isArray(raw['guides'])) throw new Error('Некорректные направляющие');
     doc.guides=raw['guides'].map((entry: unknown): Guide=>{
       const guide=record(entry);
-      checkFields(guide,['axis','position_cm']);
-      return {axis:oneOf<GuideAxis>(guide['axis'],['x','y']),position_cm:number(guide['position_cm'],-1000000,1000000)};
+      checkFields(guide,['axis','position_cm','guide_id','copy_source_id','copy_origin_cm']);
+      const result:Guide={axis:oneOf<GuideAxis>(guide['axis'],['x','y']),position_cm:number(guide['position_cm'],-1000000,1000000)};
+      if(guide['guide_id']!==undefined)result.guide_id=identifier(guide['guide_id']);
+      if(guide['copy_origin_cm']!==undefined){
+        if(!result.guide_id)throw new Error('Invalid guide copy identity');
+        result.copy_origin_cm=number(guide['copy_origin_cm'],-1000000,1000000);
+      }
+      if(guide['copy_source_id']!==undefined){
+        result.copy_source_id=identifier(guide['copy_source_id']);
+        if(result.copy_origin_cm===undefined||result.copy_source_id===result.guide_id)throw new Error('Invalid guide copy source');
+      }
+      return result;
     });
+    const identified=new Map<string,Guide>();
+    for(const g of doc.guides){
+      if(!g.guide_id)continue;
+      if(identified.has(g.guide_id))throw new Error('Duplicate guide identity');
+      identified.set(g.guide_id,g);
+    }
+    for(const g of doc.guides){
+      const source=g.copy_source_id&&identified.get(g.copy_source_id);
+      if(source&&source.axis!==g.axis)throw new Error('Invalid guide source axis');
+      const seen=new Set<string>();
+      let current:Guide|undefined=g;
+      while(current?.copy_source_id){
+        if(seen.has(current.copy_source_id))throw new Error('Cyclic guide copy');
+        seen.add(current.copy_source_id);current=identified.get(current.copy_source_id);
+      }
+    }
   }
   if (raw['guide_layer'] !== undefined) {
     const layer=record(raw['guide_layer']);
-    checkFields(layer,['hidden','locked']);
+    checkFields(layer,['hidden','locked','color','style']);
     if (typeof layer['hidden']!=='boolean' || typeof layer['locked']!=='boolean') throw new Error('Некорректный слой направляющих');
     doc.guide_layer={hidden:layer['hidden'],locked:layer['locked']};
+    if (layer['color']!==undefined) {
+      if(typeof layer['color']!=='string'||!/^#[0-9a-f]{6}$/i.test(layer['color'])) throw new Error('Invalid guide color');
+      doc.guide_layer.color=layer['color'];
+    }
+    if (layer['style']!==undefined) doc.guide_layer.style=oneOf(layer['style'],GUIDE_STYLES);
   }
   return doc;
 }

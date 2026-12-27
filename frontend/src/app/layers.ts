@@ -1,4 +1,4 @@
-import {Shape, TEMPLATES} from './document';
+import {Shape, TEMPLATES, isEllipse} from './document';
 
 /** Preserve legacy layer numbers and allocate numbers for older or new shapes. */
 export function normalizeLayers(shapes: Shape[]): Shape[] {
@@ -28,7 +28,8 @@ export function layerLabel(shape: Shape): string {
   if (shape.layer_name) return shape.layer_name;
   if (shape.template) return TEMPLATES[shape.template].label;
   if (shape.source_id) return 'Контур';
-  return {rectangle:'Прямоугольник',circle:'Круг',line:'Отрезок'}[shape.type];
+  if (isEllipse(shape)) return 'Эллипс';
+  return {rectangle:'Прямоугольник',circle:'Круг',line:'Отрезок',polygon:'Многоугольник',polyline:'Ломаная'}[shape.type];
 }
 
 export function validLayerName(name: string): boolean {

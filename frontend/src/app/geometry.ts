@@ -1,4 +1,7 @@
 import {Bounds, CadDocument, Shape} from './document';
+import {polygonBounds, offsetPolygon, validPolygon} from './polygon';
+import {roundedPolygonLength, roundedPolygonDistance, offsetPolygonRadii, fitPolygonRadii} from './polygon-fillet';
+import {polylineLength, polylineBoundaryDistance} from './polyline';
 
 export type Point = [number, number];
 export function bounds(coords: Bounds): Bounds {
@@ -23,6 +26,16 @@ export function corners(shape: Shape): Point[] {
   const [l,t,r,b] = bounds(shape.coords);
   return ([[l,t],[r,t],[r,b],[l,b]] as Point[]).map(p => rotate(p,center(shape.coords),shape.angle));
 }
+/** Convert the existing four corners to world-space vertices without changing appearance. */
+export function rectangleAsPolygon(shape:Shape):Shape|null {
+  if(shape.type!=='rectangle')return null;
+  const vertices_cm=corners(shape);
+  if(!validPolygon(vertices_cm))return null;
+  const [l,t,r,b]=bounds(shape.coords);
+  const polygon:Shape={...shape,type:'polygon',vertices_cm,coords:polygonBounds(vertices_cm)};
+  if(shape.radii_cm)polygon.radii_cm=fitPolygonRadii(vertices_cm,fitRadii(shape.radii_cm,r-l,b-t));
+  return polygon;
+}
 export function lineEnds(shape: Shape): Point[] {
   const [x1,y1,x2,y2] = shape.coords;
   return ([[x1,y1],[x2,y2]] as Point[]).map(p => rotate(p,center(shape.coords),shape.angle));
@@ -34,7 +47,7 @@ export function distanceToSegment(p: Point, a: Point, b: Point): number {
 }
 /** Stroke centreline offset in model units. Positive values move it inward. */
 export function strokePlacement(shape: Shape, requestedWidth: number): {inset: number; width: number} {
-  if (shape.type === 'line' || shape.template || shape.direction === 'center') {
+  if (shape.type === 'line' || shape.type==='polyline' || shape.template || shape.direction === 'center') {
     return {inset: 0, width: requestedWidth};
   }
   if (shape.direction === 'outside') return {inset: -requestedWidth / 2, width: requestedWidth};
@@ -43,6 +56,8 @@ export function strokePlacement(shape: Shape, requestedWidth: number): {inset: n
   return {inset: width / 2, width};
 }
 export function lengthCm(shape: Shape): number {
+  if (shape.type==='polygon') return roundedPolygonLength(shape.vertices_cm ?? [],shape.radii_cm??[]);
+  if (shape.type==='polyline') return polylineLength(shape.vertices_cm ?? []);
   const [l,t,r,b] = bounds(shape.coords), w=r-l, h=b-t;
   if (shape.type === 'line') return Math.hypot(w,h);
   if (shape.type === 'circle') {
@@ -54,6 +69,8 @@ export function lengthCm(shape: Shape): number {
   return 2*(w+h)-(2-Math.PI/2)*fitRadii(shape.radii_cm ?? [],w,h).reduce((a,c)=>a+c,0);
 }
 export function boundaryDistance(shape: Shape, point: Point): number {
+  if (shape.type==='polygon') return roundedPolygonDistance(shape.vertices_cm ?? [],shape.radii_cm??[],point);
+  if (shape.type==='polyline') return polylineBoundaryDistance(shape.vertices_cm ?? [],point);
   if (shape.type === 'line') {
     const [a,b] = lineEnds(shape);
     return distanceToSegment(point,a,b);
@@ -81,9 +98,20 @@ export function boundaryDistance(shape: Shape, point: Point): number {
   return Math.min(distance,distanceToSegment([x,y],[l,b-radii[3]],[l,t+radii[0]]));
 }
 export function offsetShape(source: Shape, offsetMm: number, outward: boolean, thickness: number): Shape {
-  if (source.type === 'line' || !Number.isFinite(offsetMm) || offsetMm <= 0 || offsetMm > 1000000 ||
+  if (source.type === 'line' || source.type==='polyline' || !Number.isFinite(offsetMm) || offsetMm <= 0 || offsetMm > 1000000 ||
       !Number.isFinite(thickness) || thickness <= 0 || thickness > 100000) throw new Error('Некорректные параметры контура');
-  const [l,t,r,b]=bounds(source.coords), d=offsetMm/10*(outward ? 1 : -1);
+  const d=offsetMm/10*(outward ? 1 : -1);
+  if (source.type==='polygon') {
+    const points=source.vertices_cm??[],vertices_cm=offsetPolygon(points,d);
+    const result:Shape={type:'polygon',coords:polygonBounds(vertices_cm),vertices_cm,color:source.color,thickness,direction:'center',angle:source.angle};
+    if(source.radii_cm?.some(r=>r>1e-8)){
+      const radii=offsetPolygonRadii(points,source.radii_cm,d),fitted=fitPolygonRadii(vertices_cm,radii);
+      if(radii.some((r,i)=>Math.abs(r-fitted[i])>1e-7))throw new Error('Скруглённый контур не помещается');
+      result.radii_cm=fitted;
+    }
+    return result;
+  }
+  const [l,t,r,b]=bounds(source.coords);
   const w=r-l+2*d, h=b-t+2*d;
   const coords: Bounds=[l-d,t-d,r+d,b+d];
   if (w <= 1e-9 || h <= 1e-9 || coords.some(v=>Math.abs(v)>1000000)) throw new Error('Отступ слишком велик');
@@ -109,10 +137,14 @@ export function updateContours(doc: CadDocument): Set<string> {
       else if (resolved.has(shape.source_id!)) {
         try {
           const geometry=offsetShape(parent,shape.offset_mm!,shape.offset_outward!,shape.thickness);
+          shape.type=geometry.type;
           shape.coords=geometry.coords;
+          if (geometry.vertices_cm) shape.vertices_cm=geometry.vertices_cm;
+          else delete shape.vertices_cm;
           shape.angle=geometry.angle;
           shape.direction='center';
           if (geometry.radii_cm) shape.radii_cm=geometry.radii_cm;
+          else delete shape.radii_cm;
           resolved.add(shape.shape_id!);
         } catch (error) {
           console.warn('Не удалось пересчитать связанный контур',error);

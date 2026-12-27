@@ -1,7 +1,8 @@
-export type ShapeType = 'rectangle' | 'circle' | 'line';
+export type ShapeType = 'rectangle' | 'circle' | 'line' | 'polygon' | 'polyline';
 export type Direction = 'inside' | 'outside' | 'center';
 export type TemplateKind = 'card' | 'passport' | 'banknote';
 export type Bounds = [number, number, number, number];
+export type Vertex = [number, number];
 export interface Shape {
   layer_id?: number;
   layer_name?: string;
@@ -9,6 +10,7 @@ export interface Shape {
   layer_locked?: boolean;
   type: ShapeType;
   coords: Bounds;
+  vertices_cm?: Vertex[];
   color: string;
   thickness: number;
   direction: Direction;
@@ -21,9 +23,23 @@ export interface Shape {
   offset_outward?: boolean;
 }
 export type GuideAxis = 'x' | 'y';
-export interface Guide {axis: GuideAxis; position_cm: number;}
+export interface Guide {
+  axis: GuideAxis; position_cm: number;
+  guide_id?: string;
+  copy_source_id?: string;
+  copy_origin_cm?: number;
+}
 /** Fixed topmost, non-geometric layer for ruler guides. */
-export interface GuideLayer {hidden: boolean; locked: boolean;}
+export type GuideStyle = 'solid' | 'dashed' | 'dash-dot';
+export interface GuideLayer {hidden: boolean; locked: boolean; color?: string; style?: GuideStyle;}
+export const DEFAULT_GUIDE_COLOR='#b8b8b8';
+export const GUIDE_STYLES:readonly GuideStyle[]=['solid','dashed','dash-dot'];
+export function guideAppearance(layer?:GuideLayer):{color:string;style:GuideStyle} {
+  return {color:layer?.color??DEFAULT_GUIDE_COLOR,style:layer?.style??'solid'};
+}
+export function guideDash(style:GuideStyle):number[] {
+  return style==='dashed'?[8,5]:style==='dash-dot'?[8,4,1,4]:[];
+}
 export interface CadDocument {
   format: 'LeatherCad';
   version: 1;
@@ -33,6 +49,10 @@ export interface CadDocument {
   guides?: Guide[];
   guide_layer?: GuideLayer;
 }
+/** Circles and ellipses share the same persisted shape type. */
+export function isEllipse(shape:Shape):boolean {
+  return shape.type==='circle'&&Math.abs(Math.abs(shape.coords[2]-shape.coords[0])-Math.abs(shape.coords[3]-shape.coords[1]))>1e-8;
+}
 export const TEMPLATES: Record<TemplateKind, {
   label: string; width: number; height: number; radius: number; color: string;
 }> = {
@@ -40,11 +60,21 @@ export const TEMPLATES: Record<TemplateKind, {
   passport: {label: 'Паспорт', width: 12.5, height: 8.8, radius: 0, color: '#684539'},
   banknote: {label: 'Купюра', width: 15.7, height: 6.9, radius: 0, color: '#c68a54'}
 };
+/** Convert user-entered millimetres to the unchanged centimetre document model. */
+export function millimetresToCentimetres(mm: number): number {return mm/10;}
+/** Display model lengths in mm, retaining 0.001 mm precision without binary tails. */
+export function displayMillimetres(cm: number): number {return Number((cm*10).toFixed(3));}
+/** Display-only conversion: avoid exposing binary floating-point rounding tails. */
+export function templateDimensionsMm(kind: TemplateKind): string {
+  const {width,height}=TEMPLATES[kind];
+  const mm=(cm:number)=>Number((cm*10).toFixed(2)).toString();
+  return mm(width)+' × '+mm(height)+' мм';
+}
 export function newDocument(width: number, height: number): CadDocument {
   return {format: 'LeatherCad', version: 1, width_cm: width, height_cm: height, objects: []};
 }
 export function newShape(type: ShapeType, coords: Bounds): Shape {
-  return {type, coords, color: '#808080', thickness: 2, direction: 'center', angle: 0};
+  return {type, coords, color: '#808080', thickness: 2, direction: type==='rectangle'||type==='circle' ? 'inside' : 'center', angle: 0};
 }
 export function templateShape(kind: TemplateKind, x: number, y: number): Shape {
   const t = TEMPLATES[kind];
