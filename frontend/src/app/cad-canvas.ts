@@ -175,9 +175,11 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     path(s.template ? 0 : stroke.inset);
     if (s.template) {
       ctx.fillStyle=s.color; ctx.fill();
-      ctx.strokeStyle=selectionColour;
-      ctx.lineWidth=2/this.viewport.scale;
-      ctx.stroke();
+      if (selected) {
+        ctx.strokeStyle=selectionColour;
+        ctx.lineWidth=2/this.viewport.scale;
+        ctx.stroke();
+      }
       ctx.restore();
       return;
     }
