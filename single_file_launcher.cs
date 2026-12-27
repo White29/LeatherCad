@@ -32,7 +32,7 @@ class Launcher {
             info.EnvironmentVariables.Remove("PYTHONPATH");
             using (Process process = Process.Start(info)) { process.WaitForExit(); }
         } catch (Exception e) {
-            MessageBox.Show("Не удалось запустить LeatherCad.\n\n" + e.Message, "LeatherCad", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("Не удалось запустить LeatherCAD.\n\n" + e.Message, "LeatherCAD", MessageBoxButtons.OK, MessageBoxIcon.Error);
         } finally {
             try { if (Directory.Exists(workDir)) Directory.Delete(workDir, true); } catch (IOException) {} catch (UnauthorizedAccessException) {}
         }

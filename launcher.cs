@@ -2,6 +2,9 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Windows.Forms;
+[assembly: System.Reflection.AssemblyTitle("LeatherCAD")]
+[assembly: System.Reflection.AssemblyProduct("LeatherCAD")]
+[assembly: System.Reflection.AssemblyDescription("LeatherCAD pattern editor")]
 class Launcher {
     [STAThread]
     static void Main() {
@@ -18,7 +21,7 @@ class Launcher {
             info.EnvironmentVariables.Remove("PYTHONPATH");
             Process.Start(info);
         } catch (Exception e) {
-            MessageBox.Show("Не удалось запустить LeatherCad. Убедитесь, что все файлы приложения находятся в одной папке.\n\n" + e.Message, "LeatherCad", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("Не удалось запустить LeatherCAD. Убедитесь, что все файлы приложения находятся в одной папке.\n\n" + e.Message, "LeatherCAD", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 }

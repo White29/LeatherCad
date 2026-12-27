@@ -3,10 +3,42 @@ settings.json
 recent_projects.json
 *.lcad
 *.leathercad
-# Generated application bundle and Python cache
-LeatherCad-portable/
+# Current portable build: allow only application and compact runtime files.
+/LeatherCad-portable/*
+!/LeatherCad-portable/LeatherCAD.exe
+!/LeatherCad-portable/LeatherCad.ico
+!/LeatherCad-portable/main.py
+!/LeatherCad-portable/README.md
+!/LeatherCad-portable/runtime/
+/LeatherCad-portable/runtime/*
+!/LeatherCad-portable/runtime/python*.exe
+!/LeatherCad-portable/runtime/python*.dll
+!/LeatherCad-portable/runtime/python39.zip
+!/LeatherCad-portable/runtime/vcruntime*.dll
+!/LeatherCad-portable/runtime/LICENSE.txt
+!/LeatherCad-portable/runtime/DLLs/
+!/LeatherCad-portable/runtime/tcl/
+/LeatherCad-portable/runtime/tcl/tix8.4.3/
+/LeatherCad-portable/runtime/tcl/nmake/
+/LeatherCad-portable/runtime/tcl/tk8.6/demos/
+/LeatherCad-portable/runtime/tcl/*.lib
+/LeatherCad-portable/runtime/tcl/*.sh
+/LeatherCad-portable/runtime/tcl/tcl8.6/tzdata/*
+!/LeatherCad-portable/runtime/tcl/tcl8.6/tzdata/Etc/
+!/LeatherCad-portable/runtime/tcl/tcl8.6/tzdata/UTC
+!/LeatherCad-portable/runtime/tcl/tcl8.6/tzdata/GMT
+!/LeatherCad-portable/runtime/tcl/tcl8.6/tzdata/UCT
+!/LeatherCad-portable/runtime/tcl/tcl8.6/tzdata/Universal
+!/LeatherCad-portable/runtime/tcl/tcl8.6/tzdata/Zulu
+!/LeatherCad-portable/runtime/tcl/tcl8.6/tzdata/Greenwich
+!/LeatherCad-portable/runtime/tcl/tcl8.6/tzdata/GMT+0
+!/LeatherCad-portable/runtime/tcl/tcl8.6/tzdata/GMT-0
+!/LeatherCad-portable/runtime/tcl/tcl8.6/tzdata/GMT0
+# Draft assets, generated archives and Python cache
+/LeatherCAD-icon-options/
 __pycache__/
 *.py[cod]
+!/LeatherCad-portable/runtime/DLLs/*.pyd
 .build_tools/
 build/
 dist/

@@ -128,7 +128,7 @@ def contour_length_cm(obj):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title('LeatherCad')
+        root.title('LeatherCAD')
         root.geometry('1100x720')
         self.fullscreen = True
         self.restore_fullscreen = False
@@ -427,7 +427,7 @@ class App:
         if self.fullscreen:
             title = tk.Frame(self.root, bg=c['bg'], height=36)
             title.pack(fill='x')
-            tk.Label(title, text='LeatherCad', bg=c['bg'], fg=c['text'], font=('Segoe UI', 9)).pack(side='left', padx=16)
+            tk.Label(title, text='LeatherCAD', bg=c['bg'], fg=c['text'], font=('Segoe UI', 9)).pack(side='left', padx=16)
             for symbol, command in [('✕', self.root.destroy), ('❐', self.toggle_fullscreen), ('—', self.minimize_window)]:
                 tk.Button(title, text=symbol, command=command, bg=c['bg'], fg=c['text'], activebackground=c['border'], activeforeground=c['text'], relief='flat', bd=0, width=5, height=1, cursor='hand2', font=('Segoe UI', 10)).pack(side='right')
         bar = tk.Frame(self.root, bg=c['bg'], height=54)
@@ -448,7 +448,7 @@ class App:
             left.grid(row=0, column=0, sticky='nsew')
             center = tk.Frame(left, bg=c['bg'])
             center.place(relx=.5, rely=.45, anchor='center')
-            tk.Label(center, text='LeatherCad', bg=c['bg'], fg=c['text'], font=('Segoe UI', 24)).pack(pady=(0, 30))
+            tk.Label(center, text='LeatherCAD', bg=c['bg'], fg=c['text'], font=('Segoe UI', 24)).pack(pady=(0, 30))
             tk.Button(center, text='+', command=self.new, font=('Segoe UI', 30), bg=c['surface'], fg=c['text'], activebackground=c['border'], relief='solid', bd=1, width=3, cursor='hand2').pack()
             tk.Label(center, text='Создать файл', bg=c['bg'], fg=c['muted'], font=('Segoe UI', 10)).pack(pady=(12, 0))
             self.button(center, 'Открыть файл…', self.open_file).pack(pady=(22, 0))
@@ -544,7 +544,7 @@ class App:
             self.area.bind('<MouseWheel>', self.mouse_wheel)
             self.area.bind('<Button-4>', self.mouse_wheel)
             self.area.bind('<Button-5>', self.mouse_wheel)
-        self.root.title('LeatherCad' + ((' — ' + os.path.basename(self.path)) if self.path else ''))
+        self.root.title('LeatherCAD' + ((' — ' + os.path.basename(self.path)) if self.path else ''))
 
     def build_layers_panel(self, workspace):
         c = THEMES[self.theme]
@@ -699,7 +699,7 @@ class App:
         self.area.configure(cursor='arrow' if self.tool == 'cursor' else 'crosshair')
         self.show_properties()
         self.draw_canvas()
-        self.root.title('LeatherCad' + ((' — ' + os.path.basename(self.path)) if self.path else ''))
+        self.root.title('LeatherCAD' + ((' — ' + os.path.basename(self.path)) if self.path else ''))
         self.area.focus_set()
 
     def update_properties_scroll(self, event=None):
@@ -1678,7 +1678,7 @@ class App:
     def save(self, save_as=False):
         path = self.path
         if save_as or not path:
-            path = filedialog.asksaveasfilename(parent=self.root, title='Сохранить файл', initialdir=self.recent_directory(), defaultextension='.lcad', filetypes=[('Файл LeatherCad', '*.lcad'), ('Все файлы', '*.*')])
+            path = filedialog.asksaveasfilename(parent=self.root, title='Сохранить файл', initialdir=self.recent_directory(), defaultextension='.lcad', filetypes=[('Файл LeatherCAD', '*.lcad'), ('Все файлы', '*.*')])
         if not path: return
         self.normalize_layers(self.objects)
         self.recalculate_contours()
@@ -1693,7 +1693,7 @@ class App:
 
     def open_file(self, path=None):
         if path is None:
-            path = filedialog.askopenfilename(parent=self.root, title='Открыть файл', initialdir=self.recent_directory(), filetypes=[('Файлы LeatherCad', '*.lcad *.leathercad'), ('Все файлы', '*.*')])
+            path = filedialog.askopenfilename(parent=self.root, title='Открыть файл', initialdir=self.recent_directory(), filetypes=[('Файлы LeatherCAD', '*.lcad *.leathercad'), ('Все файлы', '*.*')])
         if not path: return
         try:
             with open(path, encoding='utf-8') as f: data = json.load(f)

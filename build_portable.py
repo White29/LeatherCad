@@ -93,6 +93,7 @@ try:
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     a = m.App(root)
+    assert root.title() == "LeatherCAD"
     root.withdraw()
     a.dimensions = (20, 15)
     a.objects = [m.make_template("card", 10, 7)]
@@ -126,14 +127,14 @@ Path("launcher-smoke.txt").write_text("OK", encoding="utf-8")
 '''
     try:
         main.write_text(probe, encoding="utf-8")
-        subprocess.run([str(app / "LeatherCad.exe")], cwd=app, env=env,
+        subprocess.run([str(app / "LeatherCAD.exe")], cwd=app, env=env,
                        check=True, timeout=20)
         deadline = time.monotonic() + 15
         while not marker.is_file() and time.monotonic() < deadline:
             time.sleep(0.1)
         if not marker.is_file() or marker.read_text(encoding="utf-8") != "OK":
             raise RuntimeError("Portable launcher probe failed")
-        print("LeatherCad.exe launched bundled pythonw.exe successfully", flush=True)
+        print("LeatherCAD.exe launched bundled pythonw.exe successfully", flush=True)
     finally:
         main.write_bytes(source)
 
@@ -149,7 +150,7 @@ def build(check=False):
     RELEASE.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="portable-build-", dir=RELEASE) as tmp:
         tmp = Path(tmp)
-        launcher = tmp / "LeatherCad.exe"
+        launcher = tmp / "LeatherCAD.exe"
         subprocess.run(
             [str(csc), "/nologo", "/target:winexe", "/platform:x64",
              "/reference:System.Windows.Forms.dll", f"/out:{launcher}",
@@ -157,7 +158,7 @@ def build(check=False):
             check=True,
         )
         sources = {n: ROOT / n for n in ("main.py", "README.md", "LeatherCad.ico")}
-        sources["LeatherCad.exe"] = launcher
+        sources["LeatherCAD.exe"] = launcher
         archive = tmp / NAME
         prefix = "LeatherCad-portable/"
         standard_library = stdlib_zip(runtime, tmp)
@@ -176,7 +177,7 @@ def build(check=False):
             assert z.read(prefix + "main.py") == (ROOT / "main.py").read_bytes()
             assert prefix + "runtime/pythonw.exe" in z.namelist()
             assert prefix + "runtime/python39.zip" in z.namelist()
-            assert prefix + "LeatherCad.exe" in z.namelist()
+            assert prefix + "LeatherCAD.exe" in z.namelist()
             assert not any(n.endswith((".lcad", ".leathercad", "/settings.json",
                                        "/recent_projects.json")) for n in z.namelist())
             print(f"Verified {len(z.namelist())} files; {archive.stat().st_size} bytes", flush=True)
@@ -187,7 +188,24 @@ def build(check=False):
         smoke_test(test_folder / "LeatherCad-portable")
         if not check:
             for name, path in sources.items():
-                shutil.copyfile(path, PORTABLE / name)
+                target = PORTABLE / name
+                if name == "LeatherCAD.exe":
+                    previous = next((f for f in PORTABLE.iterdir()
+                                     if f.name.casefold() == name.casefold()), None)
+                    if previous is not None and previous.name != name:
+                        # NTFS is case-insensitive. Move the old spelling aside
+                        # before creating the canonical executable name.
+                        backup = tmp / "previous-launcher.exe"
+                        previous.rename(backup)
+                        try:
+                            shutil.copyfile(path, target)
+                        except OSError:
+                            if target.exists():
+                                target.unlink()
+                            backup.rename(previous)
+                            raise
+                        continue
+                shutil.copyfile(path, target)
             os.replace(archive, RELEASE / NAME)
             print(RELEASE / NAME)
         else:

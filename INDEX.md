@@ -1,4 +1,4 @@
-# Индекс LeatherCad
+# Индекс LeatherCAD
 
 [Карта проекта](КАРТА_ПРОЕКТА.md) · [Руководство пользователя](README.md)
 
@@ -29,7 +29,8 @@
 | Удаление и размер холста | [delete_selected](main.py#L1600), [ask_dimensions](main.py#L1618) |
 | Создание, сохранение, открытие | [new](main.py#L1660), [save](main.py#L1678), [open_file](main.py#L1694) |
 | Точка входа Python | [main.py:1789](main.py#L1789) |
-| Сборка компактного portable ZIP | [include_runtime_file](build_portable.py#L22), [stdlib_zip](build_portable.py#L44), [smoke_test](build_portable.py#L61), [build](build_portable.py#L141) |
+| Сборка компактного portable ZIP | [include_runtime_file](build_portable.py#L22), [stdlib_zip](build_portable.py#L44), [smoke_test](build_portable.py#L61), [build](build_portable.py#L142) |
 | Запуск EXE | [Portable](launcher.cs), [один файл (legacy)](single_file_launcher.cs) |
+| Последняя рабочая сборка | [LeatherCad-portable](LeatherCad-portable/), правила публикации в [.gitignore](.gitignore) |
 
 Ссылки на строки ведут к текущему расположению кода; при изменении файла ориентируйтесь также на имена функций. Перед началом работы прочитайте карту проекта и индекс, после изменения кода обновите описание поведения, новые функции и номера строк здесь.
