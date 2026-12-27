@@ -10,3 +10,4 @@ __pycache__/
 .build_tools/
 build/
 dist/
+release/
