@@ -2,9 +2,9 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {decodeDocument, encodeDocument} = require('../.contract-build/document-codec.js');
-const {updateContours, lengthCm, strokePlacement, boundaryDistance, outlinePickDistance, hitOutlineIndex} = require('../.contract-build/geometry.js');
-const {newShape, templateDimensionsMm, templateShape, TEMPLATES, millimetresToCentimetres, displayMillimetres} = require('../.contract-build/document.js');
+const {decodeDocument, encodeDocument} = require('../.contract-build/core/document-codec.js');
+const {updateContours, lengthCm, strokePlacement, boundaryDistance, outlinePickDistance, hitOutlineIndex} = require('../.contract-build/core/geometry.js');
+const {newShape, templateDimensionsMm, templateShape, TEMPLATES, millimetresToCentimetres, displayMillimetres} = require('../.contract-build/core/document.js');
 const fixture = fs.readFileSync(path.join(__dirname, 'legacy-v1.json'), 'utf8');
 
 test('places closed shape strokes inside by default, keeps lines centered and respects direction', () => {

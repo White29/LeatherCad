@@ -1,12 +1,12 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {validPolyline,polylineLength,polylineBoundaryDistance}=require('../.contract-build/polyline.js');
-const {polygonBounds}=require('../.contract-build/polygon.js');
-const {newShape,newDocument}=require('../.contract-build/document.js');
-const {lengthCm,boundaryDistance,offsetShape,strokePlacement}=require('../.contract-build/geometry.js');
-const {boundaryLimits}=require('../.contract-build/guides.js');
-const {marqueeLayerIds}=require('../.contract-build/marquee.js');
-const {decodeDocument,encodeDocument}=require('../.contract-build/document-codec.js');
+const {validPolyline,polylineLength,polylineBoundaryDistance}=require('../.contract-build/core/polyline.js');
+const {polygonBounds}=require('../.contract-build/core/polygon.js');
+const {newShape,newDocument}=require('../.contract-build/core/document.js');
+const {lengthCm,boundaryDistance,offsetShape,strokePlacement}=require('../.contract-build/core/geometry.js');
+const {boundaryLimits}=require('../.contract-build/core/guides.js');
+const {marqueeLayerIds}=require('../.contract-build/core/marquee.js');
+const {decodeDocument,encodeDocument}=require('../.contract-build/core/document-codec.js');
 const points=[[0,0],[4,0],[4,3],[7,3]];
 test('open lomanaya length and hit testing do not connect final vertex to first',()=>{
   assert.ok(validPolyline(points));assert.equal(polylineLength(points),10);
@@ -32,7 +32,7 @@ test('polyline documents round-trip, old simple lines are retained and duplicate
 });
 
 test('coincident polyline vertices share one editable node, including a closed chain',()=>{
-  const {snapPolylineVertex,movePolylineVertex,uniquePolylineVertices}=require('../.contract-build/polyline.js');
+  const {snapPolylineVertex,movePolylineVertex,uniquePolylineVertices}=require('../.contract-build/core/polyline.js');
   const closed=[[0,0],[4,0],[4,3],[0,0]];
   assert.deepEqual(snapPolylineVertex([0.1,0.1],closed,0.2),[0,0]);
   assert.equal(uniquePolylineVertices(closed).length,3);
@@ -42,7 +42,7 @@ test('coincident polyline vertices share one editable node, including a closed c
 });
 
 test('a simple closed line becomes one polygon with exact perimeter and outline modes',()=>{
-  const {closedPolylineVertices}=require('../.contract-build/polyline.js');
+  const {closedPolylineVertices}=require('../.contract-build/core/polyline.js');
   const closed=[[0,0],[4,0],[4,3],[0,3],[0,0]],vertices=closedPolylineVertices(closed);
   assert.deepEqual(vertices,closed.slice(0,-1));
   assert.equal(closedPolylineVertices(closed.slice(0,-1)),null);
@@ -60,7 +60,7 @@ test('a simple closed line becomes one polygon with exact perimeter and outline 
 });
 
 test('virtual horizontal and vertical alignment releases outside its screen-scaled tolerance',()=>{
-  const {snapLineEndpoint}=require('../.contract-build/polyline.js');
+  const {snapLineEndpoint}=require('../.contract-build/core/polyline.js');
   const first=[2,3],snap=(point,x=false,y=false,vertices=[first],last=first)=>
     snapLineEndpoint({point,snappedX:x,snappedY:y},last,vertices,.2);
   assert.deepEqual(snap([9,3.12]),{point:[9,3],alignment:{axis:'y',position_cm:3},vertex:false});

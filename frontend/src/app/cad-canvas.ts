@@ -1,11 +1,11 @@
 import {AfterViewInit, Component, ElementRef, HostListener, OnDestroy, ViewChild, effect, inject, signal} from '@angular/core';
 import {EditorStore, ShapeContextTarget} from './editor-store';
-import {Guide, GuideAxis, guideDash, selectedGuideColor, Shape} from './document';
-import {hitGuide, snapGuide, guideOffsetPosition, guideReference, guideHasPriority} from './guides';
-import {uniquePolylineVertices, sameVertex} from './polyline';
-import {roundedPolygonCorners} from './polygon-fillet';
-import {isCrossingMarquee} from './marquee';
-import {Point, bounds, center, corners, lineEnds, strokePlacement} from './geometry';
+import {Guide, GuideAxis, guideDash, selectedGuideColor, Shape} from '../../../core/document';
+import {hitGuide, snapGuide, guideOffsetPosition, guideReference, guideHasPriority} from '../../../core/guides';
+import {uniquePolylineVertices, sameVertex} from '../../../core/polyline';
+import {roundedPolygonCorners} from '../../../core/polygon-fillet';
+import {isCrossingMarquee} from '../../../core/marquee';
+import {Point, bounds, center, corners, lineEnds, strokePlacement} from '../../../core/geometry';
 import {CadViewport, PIXELS_PER_CM, rulerTicks} from './cad-viewport';
 import {drawingColours, drawingContext, drawRuler, drawSheet} from './canvas-rulers';
 

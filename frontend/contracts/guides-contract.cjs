@@ -1,8 +1,8 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {boundaryLimits,snapGuide,hitGuide,snapPointToGuides,snapTranslationToGuides}=require('../.contract-build/guides.js');
-const {newShape,newDocument}=require('../.contract-build/document.js');
-const {decodeDocument,encodeDocument}=require('../.contract-build/document-codec.js');
+const {boundaryLimits,snapGuide,hitGuide,snapPointToGuides,snapTranslationToGuides}=require('../.contract-build/core/guides.js');
+const {newShape,newDocument}=require('../.contract-build/core/document.js');
+const {decodeDocument,encodeDocument}=require('../.contract-build/core/document-codec.js');
 const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-8,actual+' != '+expected);
 
 test('snap to actual straight, curved and rotated nominal boundaries',()=>{
@@ -54,7 +54,7 @@ test('fixed guide layer metadata persists without mixing guides into objects',()
 });
 
 test('guide appearance is shared, optional, validated and preserved in saved documents',()=>{
-  const {guideAppearance,guideDash}=require('../.contract-build/document.js');
+  const {guideAppearance,guideDash}=require('../.contract-build/core/document.js');
   const doc=newDocument(20,20);
   assert.deepEqual(guideAppearance(),{color:'#646464',style:'solid'});
   assert.deepEqual(guideAppearance({hidden:false,locked:false}),guideAppearance());
@@ -88,7 +88,7 @@ test('moving an entire shape snaps by vertices without altering geometry',()=>{
 });
 
 test('guide duplicate displacement uses millimetres and preserves drag direction',()=>{
-  const {guideOffsetPosition}=require('../.contract-build/guides.js');
+  const {guideOffsetPosition}=require('../.contract-build/core/guides.js');
   assert.equal(guideOffsetPosition(10,1,'25'),12.5);
   assert.equal(guideOffsetPosition(10,-1,'25'),7.5);
   assert.equal(guideOffsetPosition(10,-1,'-2,5'),10.25);
@@ -97,7 +97,7 @@ test('guide duplicate displacement uses millimetres and preserves drag direction
 });
 
 test('guide copies persist their reference, track source position and survive source deletion',()=>{
-  const {duplicateGuideAt,guideReference,moveGuideAt}=require('../.contract-build/guides.js');
+  const {duplicateGuideAt,guideReference,moveGuideAt}=require('../.contract-build/core/guides.js');
   const guides=duplicateGuideAt([{axis:'x',position_cm:2}],0,5,'base','copy');
   const doc={...newDocument(20,20),guides};
   assert.deepEqual(decodeDocument(encodeDocument(doc)),doc);
@@ -115,7 +115,7 @@ test('guide copies persist their reference, track source position and survive so
 
 
 test('rectangle and diagonal circle snap during drawing, Shift frees both axes',()=>{
-  const {snapDrawingPoint,snapCircleEnd,ellipseDragBounds}=require('../.contract-build/guides.js');
+  const {snapDrawingPoint,snapCircleEnd,ellipseDragBounds}=require('../.contract-build/core/guides.js');
   const guides=[{axis:'x',position_cm:2},{axis:'y',position_cm:3},{axis:'x',position_cm:7},{axis:'y',position_cm:8}];
   const start=snapDrawingPoint([2.1,2.95],guides,.2,20,20).point;
   assert.deepEqual(start,[2,3]);
@@ -129,14 +129,14 @@ test('rectangle and diagonal circle snap during drawing, Shift frees both axes',
   assert.deepEqual(ellipseDragBounds(start,[6.9,10],guides,.2,20,20,true).coords,[2,3,7,10]);
   assert.deepEqual(ellipseDragBounds([10,10],[2,4],[],.2,20,20,false).coords,[10,10,3,3]);
   assert.deepEqual(ellipseDragBounds([10,10],[2,4],[],.2,20,20,true).coords,[10,10,2,4]);
-  const {isEllipse}=require('../.contract-build/document.js');
+  const {isEllipse}=require('../.contract-build/core/document.js');
   assert.equal(isEllipse(newShape('circle',[0,0,2,2])),false);
   assert.equal(isEllipse(newShape('circle',[0,0,2,3])),true);
   const doc={...newDocument(20,20),objects:[newShape('circle',[0,0,2,3])]};
   assert.deepEqual(decodeDocument(encodeDocument(doc)),doc);
 });
 test('circle preserves both guides selected at its start and holds compatible opposite snapping',()=>{
-  const {snapDrawingPoint,snapCircleEnd}=require('../.contract-build/guides.js');
+  const {snapDrawingPoint,snapCircleEnd}=require('../.contract-build/core/guides.js');
   const guides=[{axis:'x',position_cm:2},{axis:'y',position_cm:3},{axis:'x',position_cm:7},{axis:'y',position_cm:8},
     {axis:'x',position_cm:7.25}];
   const anchor=snapDrawingPoint([2.07,2.96],guides,.2,20,20);
@@ -159,7 +159,7 @@ test('circle preserves both guides selected at its start and holds compatible op
 });
 
 test('selectable figures outrank coincident guides unless an explicit modifier requests the guide',()=>{
-  const {guideHasPriority}=require('../.contract-build/guides.js');
+  const {guideHasPriority}=require('../.contract-build/core/guides.js');
   assert.equal(guideHasPriority(0,true),false);
   assert.equal(guideHasPriority(0,false),true);
   assert.equal(guideHasPriority(0,true,true),true);
@@ -169,7 +169,7 @@ test('selectable figures outrank coincident guides unless an explicit modifier r
 });
 
 test('guide selection brightens the display colour without changing saved appearance',()=>{
-  const {guideAppearance,selectedGuideColor}=require('../.contract-build/document.js');
+  const {guideAppearance,selectedGuideColor}=require('../.contract-build/core/document.js');
   assert.equal(selectedGuideColor(guideAppearance().color),'#ffffff');
   assert.equal(selectedGuideColor('#808080'),'#c7c7c7');
   assert.equal(selectedGuideColor('#0066cc'),'#80b3e6');

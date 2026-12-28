@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
-const {filterFiles, recentlyModified, fileType, displaySize} = require('../.contract-build/home-files.js');
+const {filterFiles, recentlyModified, fileType, displaySize} = require('../.contract-build/frontend/src/app/home-files.js');
 const files = [
   {id:'a',name:'Кошелёк.lcad',path:'C:/patterns/Кошелёк.lcad',modifiedAt:1000,size:2048},
   {id:'b',name:'A4.leathercad',path:'D:/patterns/A4.leathercad',modifiedAt:3000,size:1024},

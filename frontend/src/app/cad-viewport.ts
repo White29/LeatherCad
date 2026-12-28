@@ -1,7 +1,7 @@
-import type {Point} from './geometry';
+import type {Point} from '../../../core/geometry';
+import {PIXELS_PER_CM} from '../../../core/units';
+export {PIXELS_PER_CM} from '../../../core/units';
 
-/** CSS pixels per centimetre at the editor's native drawing scale. */
-export const PIXELS_PER_CM = 96 / 2.54;
 const FIT_MARGIN = 24;
 
 export class CadViewport {

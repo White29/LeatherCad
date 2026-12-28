@@ -1,5 +1,5 @@
 import type {RulerTick} from './cad-viewport';
-import type {Point} from './geometry';
+import type {Point} from '../../../core/geometry';
 
 export function drawingContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
   const width = canvas.clientWidth, height = canvas.clientHeight;

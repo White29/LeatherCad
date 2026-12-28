@@ -1,7 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {marqueeLayerIds}=require('../.contract-build/marquee.js');
-const {newShape}=require('../.contract-build/document.js');
+const {marqueeLayerIds,toggleLayerSelection}=require('../.contract-build/core/marquee.js');
+const {newShape}=require('../.contract-build/core/document.js');
 const shape=(id,type,coords,extra={})=>({...newShape(type,coords),layer_id:id,...extra});
 test('top-down containment, bottom-up crossing independently of left-right direction',()=>{
   const shapes=[
@@ -32,7 +32,7 @@ test('rounded rotated boundaries, lines, and visibility and lock flags govern se
 });
 
 test('crossing hits real straight and curved contours, not empty bounding-box corners',()=>{
-  const {segmentIntersectsMarquee,shapeIntersectsMarquee}=require('../.contract-build/marquee.js');
+  const {segmentIntersectsMarquee,shapeIntersectsMarquee}=require('../.contract-build/core/marquee.js');
   const crossing=(s,box)=>[...marqueeLayerIds([box[0],box[3]],[box[2],box[1]],[s],new Set())];
   assert.ok(segmentIntersectsMarquee([-5,5],[15,5],[0,0,10,10]));
   assert.equal(segmentIntersectsMarquee([-5,11],[15,11],[0,0,10,10]),false);
@@ -63,4 +63,15 @@ test('crossing hits real straight and curved contours, not empty bounding-box co
   for(const blocked of [{layer_hidden:true},{layer_locked:true},{shape_id:'invalid'}]){
     assert.deepEqual([...marqueeLayerIds([4,6],[6,4],[shape(9,'line',[0,0,10,10],blocked)],new Set(['invalid']))],[]);
   }
+});
+
+test('Shift toggles stable layer IDs from a single or marquee selection without changing the prior group',()=>{
+  const empty=new Set();
+  const pair=toggleLayerSelection(empty,8,2);
+  assert.deepEqual([...pair],[8,2]);
+  const triple=toggleLayerSelection(pair,undefined,5);
+  assert.deepEqual([...triple],[8,2,5]);assert.deepEqual([...pair],[8,2]);
+  assert.deepEqual([...toggleLayerSelection(triple,undefined,2)],[8,5]);
+  assert.deepEqual([...toggleLayerSelection(empty,8,8)],[]);
+  assert.deepEqual([...toggleLayerSelection(empty,undefined,2)],[2]);
 });

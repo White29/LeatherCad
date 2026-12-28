@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {isUndoShortcut}=require('../.contract-build/shortcuts.js');
+const {isUndoShortcut}=require('../.contract-build/frontend/src/app/shortcuts.js');
 const event=(change={})=>({ctrlKey:true,altKey:false,shiftKey:false,metaKey:false,isComposing:false,code:'KeyZ',key:'z',...change});
 test('Ctrl+Z is identified by the physical Z key and Cyrillic key fallback',()=>{
   assert.equal(isUndoShortcut(event()),true);

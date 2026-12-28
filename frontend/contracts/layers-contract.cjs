@@ -1,8 +1,8 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {normalizeLayers, geometryEditable, layerLabel, validLayerName, reorderLayers} = require('../.contract-build/layers.js');
-const {decodeDocument, encodeDocument} = require('../.contract-build/document-codec.js');
-const {newShape, newDocument} = require('../.contract-build/document.js');
+const {normalizeLayers, geometryEditable, layerLabel, validLayerName, reorderLayers} = require('../.contract-build/core/layers.js');
+const {decodeDocument, encodeDocument} = require('../.contract-build/core/document-codec.js');
+const {newShape, newDocument} = require('../.contract-build/core/document.js');
 
 test('layers retain identifiers and flags and allocate unique identifiers', () => {
   const a = {...newShape('rectangle', [0,0,10,10]), layer_id: 7, layer_hidden: true};

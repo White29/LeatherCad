@@ -3,11 +3,11 @@ import {CadCanvas} from './cad-canvas';
 import {isUndoShortcut} from './shortcuts';
 import {EditorStore} from './editor-store';
 import {EditorIcon} from './editor-icon';
-import {Direction, GuideStyle, Shape, TemplateKind, TEMPLATES, templateDimensionsMm, millimetresToCentimetres, displayMillimetres, positive, isEllipse, newDocument} from './document';
-import {bounds, lengthCm} from './geometry';
+import {Direction, GuideStyle, Shape, TemplateKind, TEMPLATES, templateDimensionsMm, millimetresToCentimetres, displayMillimetres, positive, isEllipse, newDocument} from '../../../core/document';
+import {bounds, lengthCm} from '../../../core/geometry';
 import {RecentProject} from './desktop-bridge';
-import {decodeDocument, encodeDocument} from './document-codec';
-import {layerLabel} from './layers';
+import {decodeDocument, encodeDocument} from '../../../core/document-codec';
+import {layerLabel} from '../../../core/layers';
 import {FileFilter, FileSort, displayDate, displaySize, fileType, filterFiles, recentlyModified} from './home-files';
 
 /** Default size for a new file/project, in model centimetres. */

@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {CadViewport, PIXELS_PER_CM, rulerTicks} = require('../.contract-build/cad-viewport.js');
+const {CadViewport, PIXELS_PER_CM, rulerTicks} = require('../.contract-build/frontend/src/app/cad-viewport.js');
 
 function close(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-7, `expected ${expected}, got ${actual}`);

@@ -1,11 +1,11 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {polygonBounds,polygonLength,validPolygon,snapPolygonVertex,nearestVertexIndex,vertexSelectionAfterClick,insertPolygonVertex,offsetPolygon,polygonContains}=require('../.contract-build/polygon.js');
-const {newShape,newDocument}=require('../.contract-build/document.js');
-const {corners,rectangleAsPolygon,removeShapeVertices,dependentContourIds,selectedVertexRadii,vertexFilletRadius,boundaryDistance,lengthCm,offsetShape,updateContours}=require('../.contract-build/geometry.js');
-const {boundaryLimits}=require('../.contract-build/guides.js');
-const {marqueeLayerIds}=require('../.contract-build/marquee.js');
-const {decodeDocument,encodeDocument}=require('../.contract-build/document-codec.js');
+const {polygonBounds,polygonLength,validPolygon,snapPolygonVertex,nearestVertexIndex,vertexSelectionAfterClick,insertPolygonVertex,offsetPolygon,polygonContains}=require('../.contract-build/core/polygon.js');
+const {newShape,newDocument}=require('../.contract-build/core/document.js');
+const {corners,rectangleAsPolygon,removeShapeVertices,dependentContourIds,selectedVertexRadii,vertexFilletRadius,boundaryDistance,lengthCm,offsetShape,updateContours}=require('../.contract-build/core/geometry.js');
+const {boundaryLimits}=require('../.contract-build/core/guides.js');
+const {marqueeLayerIds}=require('../.contract-build/core/marquee.js');
+const {decodeDocument,encodeDocument}=require('../.contract-build/core/document-codec.js');
 const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-8,actual+' != '+expected);
 const rect=[[0,0],[10,0],[10,6],[0,6]];
 const make=(points,extra={})=>({...newShape('polygon',polygonBounds(points)),vertices_cm:points,...extra});
@@ -108,7 +108,7 @@ test('polygon documents persist exact vertices, reject malformed or self-crossin
 });
 
 test('tangent polygon fillets preserve vertices and compute exact arc length, hit and bounds',()=>{
-  const {fitPolygonRadii,roundedPolygonCorners,roundedPolygonLength,roundedPolygonDistance,roundedPolygonContains,roundedPolygonLimits}=require('../.contract-build/polygon-fillet.js');
+  const {fitPolygonRadii,roundedPolygonCorners,roundedPolygonLength,roundedPolygonDistance,roundedPolygonContains,roundedPolygonLimits}=require('../.contract-build/core/polygon-fillet.js');
   const points=[[0,0],[4,0],[4,3],[0,3]],r=[1,0,0,0],c=roundedPolygonCorners(points,r)[0];
   const approx=(a,b)=>assert.ok(Math.abs(a-b)<1e-7,a+' != '+b);
   approx(c.enter[0],0);approx(c.enter[1],1);approx(c.exit[0],1);approx(c.exit[1],0);
@@ -125,10 +125,10 @@ test('tangent polygon fillets preserve vertices and compute exact arc length, hi
   const rev=points.slice().reverse(),reverse=roundedPolygonCorners(rev,[0,0,0,1])[3];approx(reverse.sweep,-Math.PI/2);
 });
 test('polygon fillet persists, offsets and preserves corner identity when inserting a vertex',()=>{
-  const {fitPolygonRadii,roundedPolygonLength,insertRoundedPolygonVertex}=require('../.contract-build/polygon-fillet.js');
-  const {newShape,newDocument}=require('../.contract-build/document.js');
-  const {decodeDocument,encodeDocument}=require('../.contract-build/document-codec.js');
-  const {lengthCm,offsetShape,updateContours}=require('../.contract-build/geometry.js');
+  const {fitPolygonRadii,roundedPolygonLength,insertRoundedPolygonVertex}=require('../.contract-build/core/polygon-fillet.js');
+  const {newShape,newDocument}=require('../.contract-build/core/document.js');
+  const {decodeDocument,encodeDocument}=require('../.contract-build/core/document-codec.js');
+  const {lengthCm,offsetShape,updateContours}=require('../.contract-build/core/geometry.js');
   const vertices=[[0,0],[10,0],[10,8],[0,8]],shape={...newShape('polygon',[0,0,10,8]),vertices_cm:vertices,radii_cm:[1,0,0,0],shape_id:'base'};
   const doc={...newDocument(20,20),objects:[shape]};
   assert.deepEqual(decodeDocument(encodeDocument(doc)),doc);

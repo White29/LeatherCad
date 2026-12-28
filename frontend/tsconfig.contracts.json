@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "rootDir": "..",
+    "outDir": ".contract-build",
+    "types": []
+  },
+  "include": [
+    "../core/**/*.ts",
+    "../editor/**/*.ts",
+    "src/app/cad-viewport.ts",
+    "src/app/shortcuts.ts",
+    "src/app/home-files.ts"
+  ]
+}

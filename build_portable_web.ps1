@@ -49,7 +49,7 @@ if ($runtimeCheck -eq 0) {
     Copy-Item -LiteralPath (Join-Path $bundle 'resources\app.asar') -Destination (Join-Path $portable 'resources\app.asar') -Force
     Write-Output 'Updated app.asar. Existing portable EXE preserved.'
 } else {
-    # Copy the complete Electron distribution. Leave legacy Python files intact.
+    # Copy the complete Electron distribution; keep user projects and settings intact.
     Get-ChildItem -LiteralPath $bundle -Force | ForEach-Object {
         if ($_.Name -ieq 'LeatherCad.exe') {
             Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $portable 'LeatherCAD.exe') -Force
