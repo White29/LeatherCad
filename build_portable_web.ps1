@@ -63,6 +63,11 @@ if ($runtimeCheck -eq 0) {
     Write-Output 'Updated complete portable runtime.'
 }
 Assert-PortableWebBundle $portable 'LeatherCAD.exe'
+# The packaged app.asar is the entry point; the generic Electron welcome screen is redundant.
+$defaultApp = Join-Path $portable 'resources\default_app.asar'
+if (Test-Path -LiteralPath $defaultApp -PathType Leaf) {
+    Remove-Item -LiteralPath $defaultApp -Force
+}
 if ($runtimeCheck -ne 0 -and $env:OS -eq 'Windows_NT') {
     try {
         if (-not ('LeatherCadShellNotify' -as [type])) {

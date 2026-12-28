@@ -15,6 +15,7 @@ recent_projects.json
 !/LeatherCad-portable/*.html
 !/LeatherCad-portable/locales/
 !/LeatherCad-portable/resources/
+/LeatherCad-portable/resources/default_app.asar
 !/LeatherCad-portable/README.md
 # Draft assets, generated archives and Python cache
 /LeatherCAD-icon-options/

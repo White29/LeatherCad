@@ -54,5 +54,5 @@
 | Направленные синяя и красная рамки | [isCrossingMarquee](core/marquee.ts#L8), [shapeIntersectsMarquee](core/marquee.ts#L43), [arcIntersectsMarquee](core/marquee.ts#L24), [marqueeLayerIds](core/marquee.ts#L84), [drawMarquee](frontend/src/app/cad-canvas.ts#L602) |
 | Приоритет фигур над направляющими при выборе | [hasSelectableShape](editor/editor-store.ts#L196), [guideHasPriority](core/guides.ts#L56), [down](frontend/src/app/cad-canvas.ts#L345), [drawGuides](frontend/src/app/cad-canvas.ts#L613) |
 | Проверки контрактов и границ архитектуры | [frontend/contracts](frontend/contracts/), [editor-contract.cjs](frontend/contracts/editor-contract.cjs), [tsconfig.contracts.json](frontend/tsconfig.contracts.json) |
-| Сборка portable | [build_portable_web.ps1](build_portable_web.ps1) |
+| Сборка portable без дубликатов Angular; лицензии в ASAR | [build_portable_web.ps1](build_portable_web.ps1), [package.json](frontend/package.json) |
 | Проверка среды portable | [portable-runtime.cjs](frontend/portable-runtime.cjs), [portable-runtime.json](portable-runtime.json) |

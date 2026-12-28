@@ -45,4 +45,6 @@
 
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_portable_web.ps1
 
+Angular и RxJS встраиваются в браузерный main.js при сборке, поэтому в переносимую версию не копируется node_modules; лицензии сохраняются в app.asar.
+
 Для проверки существующих файлов используйте -Check; при необходимости полной пересборки среды — -Full. Перед заменой сборки закройте LeatherCAD. Старые Python/Tkinter и C# launcher больше не нужны. Не включайте в распространяемый ZIP личные файлы .lcad, .leathercad, settings.json и recent_projects.json.
