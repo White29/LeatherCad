@@ -105,3 +105,24 @@ test('cursor picks only outlines, with a fixed screen tolerance and actual strok
   assert.equal(hitOutlineIndex([{...r,shape_id:'invalid'}],[5,0],.2,new Set(['invalid'])),-1);
   assert.equal(hitOutlineIndex([r,line],[5,0],.2,empty,true),0);
 });
+
+test('stroke widths use physical millimetres at the UI boundary, retaining version-1 stored widths',()=>{
+  const {strokeThicknessFromMm,strokeThicknessCm,displayStrokeThicknessMm,DEFAULT_STROKE_THICKNESS}=require('../.contract-build/core/units.js');
+  const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-12, a+' != '+b);
+  for(const type of ['rectangle','circle','line','polygon','polyline']){
+    const s=newShape(type,[0,0,10,8]);
+    assert.equal(s.thickness,DEFAULT_STROKE_THICKNESS);
+    close(strokeThicknessCm(s.thickness),.04);
+    assert.equal(displayStrokeThicknessMm(s.thickness),.4);
+  }
+  for(const mm of [.1,.4,.75,1,2.5]){
+    close(strokeThicknessCm(strokeThicknessFromMm(mm)),mm/10);
+    assert.equal(displayStrokeThicknessMm(strokeThicknessFromMm(mm)),mm);
+  }
+  const doc=decodeDocument(fixture), old=doc.objects.map(s=>s.thickness);
+  assert.deepEqual(decodeDocument(encodeDocument(doc)).objects.map(s=>s.thickness),old);
+  close(strokeThicknessCm(2),2/(96/2.54));
+  assert.equal(displayStrokeThicknessMm(2),.529);
+  const legacy=JSON.parse(fixture);delete legacy.objects[0].thickness;
+  assert.equal(decodeDocument(JSON.stringify(legacy)).objects[0].thickness,2);
+});

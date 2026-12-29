@@ -1,6 +1,6 @@
 import {Bounds, Guide, GuideAxis, Shape} from './document';
 import {Point, bounds, center, fitRadii, lineEnds, rotate} from './geometry';
-import {roundedPolygonLimits} from './polygon-fillet';
+import {roundedPolygonCorners, roundedPolygonLimits} from './polygon-fillet';
 
 /** True extrema of the nominal shape boundary, including rotated rounded arcs. */
 export function boundaryLimits(shape: Shape, axis: GuideAxis): [number, number] {
@@ -38,13 +38,32 @@ export function boundaryLimits(shape: Shape, axis: GuideAxis): [number, number] 
   return [Math.min(...values),Math.max(...values)];
 }
 
+/** Snap polygon guides to sharp vertices and real axis-parallel straight edges only. */
+export function boundarySnapPositions(shape:Shape,axis:GuideAxis):number[] {
+  const component=axis==='x'?0:1;
+  if(shape.type==='polygon'){
+    const corners=roundedPolygonCorners(shape.vertices_cm??[],shape.radii_cm??[]),values:number[]=[];
+    for(let i=0;i<corners.length;i++){
+      const c=corners[i],a=c.exit,b=corners[(i+1)%corners.length].enter;
+      if(c.radius===0)values.push(c.enter[component]);
+      // A surviving straight edge has a fixed coordinate. Do not add its
+      // rounded endpoints on the other axis or the extrema of the arc.
+      if(Math.hypot(a[0]-b[0],a[1]-b[1])>1e-8&&Math.abs(a[component]-b[component])<=1e-8)
+        values.push(a[component]);
+    }
+    return values;
+  }
+  if(shape.type==='polyline')return (shape.vertices_cm??[]).map(p=>p[component]);
+  return boundaryLimits(shape,axis);
+}
+
 /** Snap only to visible, valid boundaries; locked layers are still reference geometry. */
 export function snapGuide(axis: GuideAxis, position: number, shapes: Shape[], invalid: ReadonlySet<string>,
   tolerance: number): number {
   let nearest=position, distance=tolerance;
   for (const shape of shapes) {
     if (shape.layer_hidden || invalid.has(shape.shape_id ?? '')) continue;
-    for (const edge of boundaryLimits(shape,axis)) {
+    for (const edge of boundarySnapPositions(shape,axis)) {
       const d=Math.abs(edge-position);
       if (d<=distance) {nearest=edge; distance=d;}
     }
@@ -52,15 +71,21 @@ export function snapGuide(axis: GuideAxis, position: number, shapes: Shape[], in
   return nearest;
 }
 
+/** Independent nearest boundary snaps for the shared intersection of a new guide pair. */
+export function snapGuidePair(point:Point,shapes:Shape[],invalid:ReadonlySet<string>,tolerance:number):Point {
+  return [snapGuide('x',point[0],shapes,invalid,tolerance),snapGuide('y',point[1],shapes,invalid,tolerance)];
+}
+
 /** Ordinary clicks prefer a selectable figure; Alt moves the guide, Ctrl duplicates it. */
 export function guideHasPriority(index:number|null,shapeHit:boolean,ctrl=false,alt=false,shift=false):boolean {
   return index!==null&&!shift&&(ctrl||alt||!shapeHit);
 }
 
-/** Find the nearest guide without deciding priority over shapes. */
-export function hitGuide(guides: readonly Guide[], p: Point, tolerance: number): number | null {
+/** Find the nearest eligible guide without deciding priority over shapes. */
+export function hitGuide(guides: readonly Guide[], p: Point, tolerance: number, eligible:(g:Guide,i:number)=>boolean=()=>true): number | null {
   let result: number | null=null, distance=tolerance;
   guides.forEach((g,i)=>{
+    if(!eligible(g,i))return;
     const d=Math.abs(g.position_cm-p[g.axis==='x' ? 0 : 1]);
     if (d<=distance) {result=i; distance=d;}
   });

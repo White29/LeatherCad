@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {boundaryLimits,snapGuide,hitGuide,snapPointToGuides,snapTranslationToGuides}=require('../.contract-build/core/guides.js');
+const {boundaryLimits,snapGuide,snapGuidePair,hitGuide,snapPointToGuides,snapTranslationToGuides}=require('../.contract-build/core/guides.js');
 const {newShape,newDocument}=require('../.contract-build/core/document.js');
 const {decodeDocument,encodeDocument}=require('../.contract-build/core/document-codec.js');
 const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-8,actual+' != '+expected);
@@ -28,6 +28,48 @@ test('nearest boundary snap ignores hidden and invalid contours and includes loc
   assert.equal(snapGuide('x',2.15,[rect,hidden,invalid],new Set(['bad']),0.2),2);
   assert.equal(snapGuide('x',2.5,[rect],new Set(),0.2),2.5);
   assert.equal(snapGuide('y',8.9,[rect],new Set(),0.2),9);
+});
+test('guides snap to short interior steps of a rounded polygon, not only its overall bounds',()=>{
+  const shape={...newShape('polygon',[10,7,25,15]),
+    vertices_cm:[[10,9],[14,9],[14,7],[25,7],[25,15],[10,15]],
+    radii_cm:[0,1,0,1,0,1]};
+  assert.deepEqual(boundaryLimits(shape,'x'),[10,25]);
+  assert.deepEqual(boundaryLimits(shape,'y'),[7,15]);
+  close(snapGuide('x',14.05,[shape],new Set(),0.12),14);
+  close(snapGuide('y',9.05,[shape],new Set(),0.12),9);
+  assert.deepEqual(snapGuidePair([14.05,9.05],[shape],new Set(),0.12),[14,9]);
+  assert.equal(snapGuide('x',14.4,[shape],new Set(),0.12),14.4);
+  assert.deepEqual(snapGuidePair([13.05,8.05],[shape],new Set(),0.12),[13.05,8.05]);
+  const hidden={...shape,layer_hidden:true};
+  assert.equal(snapGuide('x',14.05,[hidden],new Set(),0.12),14.05);
+  const bad={...shape,shape_id:'invalid'};
+  assert.equal(snapGuide('x',14.05,[bad],new Set(['invalid']),0.12),14.05);
+});
+test('nearest internal polyline vertices remain valid but rounded polygon arcs are not snap targets',()=>{
+  const polyline={...newShape('polyline',[0,0,10,8]),vertices_cm:[[0,0],[4,3],[4,8],[10,8]]};
+  assert.deepEqual(snapGuidePair([4.1,3.1],[polyline],new Set(),0.2),[4,3]);
+  const other={...newShape('rectangle',[4.15,0,9,10])};
+  assert.equal(snapGuide('x',4.13,[polyline,other],new Set(),0.2),4.15);
+  const shape={...newShape('polygon',[0,0,10,10]),
+    vertices_cm:[[0,0],[10,0],[10,10],[5,7],[0,10]],radii_cm:[0,0,0,1,0]};
+  const {roundedPolygonCorners}=require('../.contract-build/core/polygon-fillet.js');
+  const corner=roundedPolygonCorners(shape.vertices_cm,shape.radii_cm)[3];
+  const x=corner.enter[0]+0.01;
+  assert.equal(snapGuide('x',x,[shape],new Set(),0.03),x);
+  const y=corner.center[1]-corner.radius+0.01;
+  assert.equal(snapGuide('y',y,[shape],new Set(),0.03),y);
+  assert.equal(snapGuide('y',7.01,[shape],new Set(),0.03),7.01);
+  const rounded={...newShape('polygon',[0,0,10,10]),vertices_cm:[[0,0],[10,0],[10,10],[0,10]],radii_cm:[1,1,1,1]};
+  assert.deepEqual(snapGuidePair([1.05,1.05],[rounded],new Set(),0.12),[1.05,1.05]);
+  assert.deepEqual(snapGuidePair([0.05,0.05],[rounded],new Set(),0.12),[0,0]);
+});
+
+test('guide pair independently snaps both axes to the nearest visible shape boundaries',()=>{
+  const shape=newShape('rectangle',[2,3,10,9]);
+  const hidden={...newShape('rectangle',[2.1,3.1,8,7]),layer_hidden:true};
+  assert.deepEqual(snapGuidePair([2.12,3.14],[shape,hidden],new Set(),0.2),[2,3]);
+  assert.deepEqual(snapGuidePair([2.12,4.5],[shape],new Set(),0.2),[2,4.5]);
+  assert.deepEqual(snapGuidePair([4.5,4.5],[shape],new Set(),0.2),[4.5,4.5]);
 });
 test('guides round-trip, validate fields, and are optional for old documents',()=>{
   const doc=newDocument(20,20);

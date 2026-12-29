@@ -1,4 +1,4 @@
-const {app, BrowserWindow, dialog, ipcMain, protocol, net} = require('electron');
+const {app, BrowserWindow, dialog, ipcMain, protocol, net, shell} = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const {randomUUID} = require('node:crypto');
@@ -76,6 +76,17 @@ function registerFileCommands() {
       }
     }));
   });
+  ipcMain.handle('document:reveal-recent', async (_event, id) => {
+    const projects = await loadRecent();
+    if (typeof id !== 'string' || !projects.includes(id) || !path.isAbsolute(id)) return false;
+    try {
+      if (!(await fs.stat(id)).isFile()) return false;
+    } catch {
+      return false;
+    }
+    shell.showItemInFolder(id);
+    return true;
+  });
   ipcMain.handle('document:open-recent', async (_event, id) => {
     const projects = await loadRecent();
     if (typeof id !== 'string' || !projects.includes(id)) throw new Error('Проект отсутствует в списке');
@@ -143,6 +154,7 @@ function createWindow() {
       : path.resolve(__dirname, '..', '..', 'LeatherCAD-app.ico'),
     width: 1400,
     height: 900,
+    fullscreen: true,
     autoHideMenuBar: true,
     minWidth: 760,
     minHeight: 500,
@@ -154,7 +166,13 @@ function createWindow() {
     }
   });
   mainWindow.setMenu(null);
-  mainWindow.maximize();
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.key !== 'F11' || input.control || input.alt || input.shift || input.meta) return;
+    event.preventDefault();
+    if (input.type === 'keyDown' && !input.isAutoRepeat) {
+      mainWindow.setFullScreen(!mainWindow.isFullScreen());
+    }
+  });
   mainWindow.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
   mainWindow.webContents.on('render-process-gone', () => { closeHandlerReady = false; });
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());

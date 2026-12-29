@@ -1,4 +1,4 @@
-import {Bounds, CadDocument, Direction, Guide, GuideAxis, GUIDE_STYLES, Shape, ShapeType, Vertex, TemplateKind, templateShape} from './document';
+import {Bounds, CadDocument, Direction, Guide, GuideAxis, GuideDimension, GUIDE_STYLES, Shape, ShapeType, Vertex, TemplateKind, templateShape} from './document';
 import {validLayerName} from './layers';
 import {MAX_VERTICES, polygonBounds, validPolygon} from './polygon';
 import {validPolyline, closedPolylineVertices} from './polyline';
@@ -30,7 +30,7 @@ function checkFields(value: Record<string, unknown>, fields: readonly string[]):
 export function decodeDocument(text: string): CadDocument {
   const raw=record(JSON.parse(text));
   if (raw['format'] !== 'LeatherCad' || raw['version'] !== 1) throw new Error('Неподдерживаемый формат проекта');
-  checkFields(raw,['format','version','width_cm','height_cm','objects','guides','guide_layer']);
+  checkFields(raw,['format','version','width_cm','height_cm','objects','guides','guide_layer','guide_dimensions']);
   const width=number(raw['width_cm'],0.000001,100000), height=number(raw['height_cm'],0.000001,100000);
   if (!Array.isArray(raw['objects'])) throw new Error('Некорректный список фигур');
   const objects=raw['objects'].map((entry: unknown): Shape=>{
@@ -162,6 +162,20 @@ export function decodeDocument(text: string): CadDocument {
         seen.add(current.copy_source_id);current=identified.get(current.copy_source_id);
       }
     }
+  }
+  if(raw['guide_dimensions']!==undefined){
+    const entries=raw['guide_dimensions'];
+    if(!Array.isArray(entries))throw new Error('Invalid guide dimensions');
+    const ids=new Set<string>(),guides=new Map((doc.guides??[]).filter(g=>g.guide_id).map(g=>[g.guide_id!,g]));
+    doc.guide_dimensions=entries.map((entry:unknown):GuideDimension=>{
+      const value=record(entry);
+      checkFields(value,['dimension_id','first_guide_id','second_guide_id','position_cm']);
+      const id=identifier(value['dimension_id']),first=identifier(value['first_guide_id']),second=identifier(value['second_guide_id']);
+      const a=guides.get(first),b=guides.get(second);
+      if(ids.has(id)||first===second||!a||!b||a.axis!==b.axis)throw new Error('Invalid guide dimension references');
+      ids.add(id);
+      return {dimension_id:id,first_guide_id:first,second_guide_id:second,position_cm:number(value['position_cm'],-1000000,1000000)};
+    });
   }
   if (raw['guide_layer'] !== undefined) {
     const layer=record(raw['guide_layer']);

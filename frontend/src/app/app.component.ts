@@ -5,10 +5,11 @@ import {EditorStore} from './editor-store';
 import {EditorIcon} from './editor-icon';
 import {Direction, GuideStyle, Shape, TemplateKind, TEMPLATES, templateDimensionsMm, millimetresToCentimetres, displayMillimetres, positive, isEllipse, newDocument} from '../../../core/document';
 import {bounds, lengthCm} from '../../../core/geometry';
+import {strokeThicknessFromMm, displayStrokeThicknessMm} from '../../../core/units';
 import {RecentProject} from './desktop-bridge';
-import {decodeDocument, encodeDocument} from '../../../core/document-codec';
+import {decodeProject, encodeProject} from '../../../core/project-codec';
 import {layerLabel} from '../../../core/layers';
-import {FileFilter, FileSort, displayDate, displaySize, fileType, filterFiles, recentlyModified} from './home-files';
+import {FileFilter, FileSort, availableFiles, displayDate, displaySize, fileType, filterFiles, recentlyModified} from './home-files';
 
 /** Default size for a new file/project, in model centimetres. */
 const DEFAULT_SHEET_WIDTH_CM=30, DEFAULT_SHEET_HEIGHT_CM=20;
@@ -57,8 +58,15 @@ export class AppComponent {
   ] as const;
   readonly dialog=signal<'new' | 'project' | 'resize' | 'templates' | null>(null);
   readonly error=signal('');
+  private readonly thicknessInputValue=signal<number|null>(null);
   readonly closePrompt=signal(false);
+  readonly sheetMenu=signal<{index:number;x:number;y:number}|null>(null);
+  readonly deletePagePrompt=signal<number|null>(null);
+  @ViewChild('cancelDeletePage') set cancelDeletePageButton(input:ElementRef<HTMLButtonElement>|undefined) {
+    if(input)queueMicrotask(()=>input.nativeElement.focus());
+  }
   readonly closingSave=signal(false);
+  readonly layersCollapsed=signal(false);
   readonly renamingLayer=signal<number | null>(null);
   layerNameDraft='';
   dialogWidth=DEFAULT_SHEET_WIDTH_CM;
@@ -70,6 +78,7 @@ export class AppComponent {
 
   constructor() {
     window.leatherCadDesktop?.onCloseRequest(()=>{
+      this.sheetMenu.set(null);this.deletePagePrompt.set(null);
       if (this.store.dirty()) this.closePrompt.set(true);
       else window.leatherCadDesktop?.approveClose();
     });
@@ -90,14 +99,36 @@ export class AppComponent {
         localStorage.setItem('leathercad-grid',grid);
       } catch (error) {console.warn('Не удалось сохранить настройки интерфейса',error);}
     });
+    effect(()=>{this.store.tool();this.store.selected();this.home();this.thicknessInputValue.set(null);});
     void this.loadRecents();
+    effect(onCleanup=>{
+      if(!this.home() || !window.leatherCadDesktop) return;
+      const timer=window.setInterval(()=>this.refreshHomeFiles(),3000);
+      onCleanup(()=>window.clearInterval(timer));
+    });
   }
-  private async loadRecents(): Promise<void> {
-    if (!window.leatherCadDesktop) return;
-    this.filesLoading.set(true);
-    try {this.recentProjects.set(await window.leatherCadDesktop.recent());}
-    catch (error) {console.error('Не удалось получить недавние проекты',error);}
-    finally {this.filesLoading.set(false);}
+  private recentReadSequence=0;
+  private recentReadPending=false;
+  @HostListener('window:focus')
+  refreshHomeFiles(): void {
+    if(this.home() && !this.fileBusy() && !this.dialog()) void this.loadRecents(false);
+  }
+  private async loadRecents(showLoading=true): Promise<void> {
+    const desktop=window.leatherCadDesktop;
+    if (!desktop || (!showLoading && this.recentReadPending)) return;
+    const sequence=++this.recentReadSequence;
+    this.recentReadPending=true;
+    if(showLoading) this.filesLoading.set(true);
+    try {
+      const files=availableFiles(await desktop.recent());
+      if(sequence===this.recentReadSequence) this.recentProjects.set(files);
+    } catch (error) {console.error('Не удалось получить недавние проекты',error);}
+    finally {
+      if(sequence===this.recentReadSequence) {
+        this.recentReadPending=false;
+        this.filesLoading.set(false);
+      }
+    }
   }
   async goHome(): Promise<void> {
     if (this.store.dirty() && !confirm('Вернуться на главный экран без сохранения проекта?')) return;
@@ -113,13 +144,24 @@ export class AppComponent {
       this.error.set('Не удалось закрыть проект');
     }
   }
+  async revealRecent(project: RecentProject): Promise<void> {
+    const desktop=window.leatherCadDesktop;
+    if(!desktop || this.fileBusy()) return;
+    try {
+      if(await desktop.revealRecent(project.id)) this.error.set('');
+      else await this.loadRecents();
+    } catch(error) {
+      console.error('Не удалось показать файл в Проводнике',error);
+      this.error.set('Не удалось показать файл в Проводнике.');
+    }
+  }
   async openRecent(project: RecentProject): Promise<void> {
     const desktop=window.leatherCadDesktop;
     if (!desktop || this.fileBusy()) return;
     this.fileBusy.set(true);
     try {
       const file=await desktop.openRecent(project.id);
-      decodeDocument(file.text);
+      decodeProject(file.text);
       await desktop.acceptOpen(file.token);
       this.store.open(file.text,file.name);
       this.home.set(false);
@@ -128,6 +170,7 @@ export class AppComponent {
     } catch (error) {
       console.error('Не удалось открыть недавний проект',error);
       this.error.set('Не удалось открыть проект. Проверьте, существует ли файл.');
+      await this.loadRecents(false);
     } finally {this.fileBusy.set(false);}
   }
   @HostListener('document:keydown',['$event'])
@@ -136,8 +179,19 @@ export class AppComponent {
       if (event.key==='Escape' && !this.closingSave()) this.closePrompt.set(false);
       return;
     }
+    if(this.deletePagePrompt()!==null){
+      if(event.key==='Escape'){event.preventDefault();this.deletePagePrompt.set(null);}
+      if(event.key==='Tab'){
+        event.preventDefault();
+        const buttons=Array.from(document.querySelectorAll<HTMLButtonElement>('.delete-page-dialog button'));
+        const i=buttons.indexOf(document.activeElement as HTMLButtonElement);
+        buttons[(i+(event.shiftKey?-1:1)+buttons.length)%buttons.length]?.focus();
+      }
+      return;
+    }
     if (event.key==='Escape') {
       event.preventDefault();
+      if(this.sheetMenu()){this.sheetMenu.set(null);return;}
       if(this.dialog()){this.dialog.set(null);return;}
       if(this.renamingLayer()!==null){this.finishLayerRename(true);return;}
       if(this.home()){this.settingsOpen.set(false);return;}
@@ -199,7 +253,7 @@ export class AppComponent {
       if(this.fileBusy())return;
       this.fileBusy.set(true);
       try {
-        const text=encodeDocument(newDocument(this.dialogWidth,this.dialogHeight));
+        const text=encodeProject({pages:[newDocument(this.dialogWidth,this.dialogHeight)],activePage:0});
         const desktop=window.leatherCadDesktop;
         if(desktop) {
           const result=await desktop.createProject(name,text);
@@ -245,7 +299,7 @@ export class AppComponent {
       const file=await desktop.open();
       if (!file) return;
       if (this.store.dirty() && !confirm('Открыть файл без сохранения текущего проекта?')) return;
-      decodeDocument(file.text);
+      decodeProject(file.text);
       await desktop.acceptOpen(file.token);
       this.store.open(file.text,file.name);
       this.home.set(false);
@@ -277,11 +331,12 @@ export class AppComponent {
   async save(saveAs=false): Promise<void> {
     this.finishLayerRename();
     this.store.finishColorEdit();
-    const doc=this.store.document();
-    if (!doc) return;
+    const project=this.store.project();
+    if (!project) return;
+    const snapshot=JSON.stringify(project);
     let text: string;
     try {
-      text=encodeDocument(doc);
+      text=encodeProject(project);
     } catch (error) {
       console.error('Проект не соответствует формату',error);
       this.error.set('Не удалось сохранить проект. Проверьте параметры фигур.');
@@ -292,7 +347,7 @@ export class AppComponent {
         const result=await window.leatherCadDesktop.save(text,saveAs);
         if (!result) return;
         this.store.filename.set(result.name);
-        if (JSON.stringify(this.store.document(),null,2)===text) this.store.dirty.set(false);
+        if (JSON.stringify(this.store.project())===snapshot) this.store.dirty.set(false);
         await this.loadRecents();
       } catch (error) {
         console.error('Не удалось сохранить проект',error);
@@ -306,6 +361,60 @@ export class AppComponent {
     link.href=url; link.download=this.store.filename(); link.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
     this.store.dirty.set(false);
+  }
+  private preparePageSwitch():void {
+    this.sheetMenu.set(null);
+    this.finishLayerRename();this.endLayerDrag();
+    this.thicknessInputValue.set(null);
+    this.canvas?.cancelInteraction();
+  }
+  private afterPageSwitch():void {
+    this.canvas?.resetView();
+    requestAnimationFrame(()=>document.querySelector('.sheet-tab[aria-pressed=true]')?.scrollIntoView({block:'nearest',inline:'nearest'}));
+  }
+  switchPage(index:number):void {
+    if(index===this.store.activePage())return;
+    this.preparePageSwitch();
+    if(this.store.switchPage(index))this.afterPageSwitch();
+  }
+  addPage():void {
+    if(!this.store.canAddPage())return;
+    this.preparePageSwitch();
+    if(this.store.addPage())this.afterPageSwitch();
+  }
+  openSheetMenu(event:MouseEvent,index:number):void {
+    event.preventDefault();event.stopPropagation();
+    if(this.home()||this.dialog()||this.closePrompt()||this.deletePagePrompt()!==null)return;
+    this.canvas?.closeContextMenu();
+    this.sheetMenu.set({index,x:Math.max(4,event.clientX-238),y:Math.max(4,Math.min(event.clientY,window.innerHeight-48))});
+  }
+  @HostListener('document:pointerdown',['$event'])
+  dismissSheetMenu(event:PointerEvent):void {
+    if(this.sheetMenu()&&!(event.target instanceof Element&&event.target.closest('.sheet-context-menu')))this.sheetMenu.set(null);
+  }
+  requestDeletePage(index:number):void {
+    this.sheetMenu.set(null);
+    if(!this.store.canDeletePage(index))return;
+    if(this.store.pageHasContent(index))this.deletePagePrompt.set(index);
+    else this.performDeletePage(index,false);
+  }
+  confirmDeletePage():void {
+    const index=this.deletePagePrompt();
+    this.deletePagePrompt.set(null);
+    if(index!==null)this.performDeletePage(index,true);
+  }
+  private performDeletePage(index:number,confirmed:boolean):void {
+    if(!this.store.canDeletePage(index))return;
+    const active=index===this.store.activePage();
+    this.preparePageSwitch();
+    if(this.store.deletePage(index,confirmed)){
+      if(active)this.afterPageSwitch();
+      else requestAnimationFrame(()=>document.querySelector('.sheet-tab[aria-pressed=true]')?.scrollIntoView({block:'nearest',inline:'nearest'}));
+    }
+  }
+  toggleLayersPanel():void {
+    if(!this.layersCollapsed()){this.finishLayerRename();this.endLayerDrag();}
+    this.layersCollapsed.set(!this.layersCollapsed());
   }
   startLayerDrag(event: PointerEvent,id: number | undefined): void {
     if (event.button!==0 || id===undefined || this.layerPointer ||
@@ -399,7 +508,7 @@ export class AppComponent {
   number(event: Event): number {
     return Number((event.target as HTMLInputElement).value.replace(',','.'));
   }
-  updateNumber(field: 'thickness' | 'angle' | 'offset' | 'radius', event: Event): void {
+  updateNumber(field: 'angle' | 'offset' | 'radius', event: Event): void {
     const input=this.number(event);
     const value=field==='radius' ? millimetresToCentimetres(input) : input;
     const valid=field==='angle'  ? Number.isFinite(value) && Math.abs(value)<=1000000 :
@@ -414,6 +523,21 @@ export class AppComponent {
       const change: Partial<Shape>={[field]:field==='angle' ? ((value%360)+360)%360 : value};
       this.store.edit(change);
     }
+  }
+  /** Keep Angular's bound value stable while a numeric input is being edited.
+   * Incomplete decimals remain native input text, never overwrite the model. */
+  beginThicknessInput():void {this.thicknessInputValue.set(this.thickness());}
+  thicknessFieldValue():number {return this.thicknessInputValue()??this.thickness();}
+  updateThickness(event:Event):void {
+    const input=event.target as HTMLInputElement;
+    if(input.value.trim()===''||input.validity.badInput)return;
+    const value=strokeThicknessFromMm(this.number(event));
+    this.store.setLiveThickness(value);
+  }
+  finishThicknessInput(event:Event):void {
+    this.store.finishThicknessEdit();
+    this.thicknessInputValue.set(null);
+    (event.target as HTMLInputElement).value=String(this.thickness());
   }
   updateSize(axis: 'width' | 'height', event: Event): void {
     const s=this.store.shape(), value=millimetresToCentimetres(this.number(event));
@@ -456,7 +580,7 @@ export class AppComponent {
     const s=this.store.shape();
     return s ? (lengthCm(s)*10).toFixed(2).replace('.',',')+' мм' : '—';
   }
-  thickness(): number {return this.store.shape()?.thickness ?? this.store.style.thickness;}
+  thickness(): number {return displayStrokeThicknessMm(this.store.tool()==='contour' ? this.store.contourThickness : this.store.shape()?.thickness ?? this.store.style.thickness);}
   angle(): number {return this.store.shape()?.angle ?? this.store.style.angle;}
   color(): string {return this.store.guideLayerSelected()?this.store.guideAppearance().color:this.store.shape()?.color ?? this.store.style.color;}
   direction(): Direction {return this.store.shape()?.direction ?? this.store.style.direction;}

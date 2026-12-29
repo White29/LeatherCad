@@ -26,10 +26,6 @@
             <span class="file-action-icon"><lc-icon name="new"/></span><span class="action-plus">+</span>
             <strong>Создать файл</strong><small>Новый чертёж с нуля</small>
           </button>
-          <button class="file-action" (click)="showDialog('project')" [disabled]="fileBusy()">
-            <span class="file-action-icon project-icon"><lc-icon name="project"/></span><span class="action-plus">+</span>
-            <strong>Создать проект</strong><small>Папка для новой работы</small>
-          </button>
         </section>
         <section class="files-recent" aria-labelledby="recent-title">
           <div class="section-title"><h2 id="recent-title">Недавно изменённые</h2></div>
@@ -38,11 +34,13 @@
           } @else if (recentModified().length) {
             <div class="recent-file-grid">
               @for (file of recentModified(); track file.id) {
-                <button class="recent-file" [title]="file.path" (click)="openRecent(file)" [disabled]="fileBusy() || file.available===false">
-                  <span class="file-glyph"><lc-icon name="new"/></span>
-                  <span class="file-details"><strong>{{file.name}}</strong><small>{{displaySize(file.size)}} · {{displayDate(file.modifiedAt)}}</small></span>
-                  <span class="file-arrow" aria-hidden="true"><lc-icon name="arrowUpRight"/></span>
-                </button>
+                <div class="recent-file">
+                  <button class="recent-file-open" [title]="file.path" (click)="openRecent(file)" [disabled]="fileBusy() || file.available===false">
+                    <span class="file-glyph"><lc-icon name="new"/></span>
+                    <span class="file-details"><strong>{{file.name}}</strong><small>{{displaySize(file.size)}} · {{displayDate(file.modifiedAt)}}</small></span>
+                  </button>
+                  <button class="file-arrow" title="Показать в Проводнике" [attr.aria-label]="'Показать в Проводнике: '+file.name" (click)="revealRecent(file)" [disabled]="fileBusy() || file.available===false || !desktopAvailable"><lc-icon name="arrowUpRight"/></button>
+                </div>
               }
             </div>
           } @else {
@@ -68,11 +66,14 @@
               <div class="files-loading">Загрузка файлов…</div>
             } @else if (visibleFiles().length) {
               @for (file of visibleFiles(); track file.id) {
-                <button class="file-row" [title]="file.path" [disabled]="fileBusy() || file.available===false" (click)="openRecent(file)">
-                  <span class="file-name-cell"><span class="file-glyph"><lc-icon name="new"/></span><span class="file-details"><strong>{{file.name}}</strong><small>{{file.available===false ? 'Файл недоступен' : file.path}}</small></span></span>
-                  <span class="file-format">{{fileType(file.name)==='other' ? 'Файл' : fileType(file.name).toUpperCase()}}</span>
-                  <span>{{displaySize(file.size)}}</span><span>{{displayDate(file.modifiedAt)}}</span><span class="file-arrow" aria-hidden="true"><lc-icon name="arrowUpRight"/></span>
-                </button>
+                <div class="file-row">
+                  <button class="file-row-open" [title]="file.path" [disabled]="fileBusy() || file.available===false" (click)="openRecent(file)">
+                    <span class="file-name-cell"><span class="file-glyph"><lc-icon name="new"/></span><span class="file-details"><strong>{{file.name}}</strong><small>{{file.path}}</small></span></span>
+                    <span class="file-format">{{fileType(file.name)==='other' ? 'Файл' : fileType(file.name).toUpperCase()}}</span>
+                    <span>{{displaySize(file.size)}}</span><span>{{displayDate(file.modifiedAt)}}</span>
+                  </button>
+                  <button class="file-arrow" title="Показать в Проводнике" [attr.aria-label]="'Показать в Проводнике: '+file.name" (click)="revealRecent(file)" [disabled]="fileBusy() || file.available===false || !desktopAvailable"><lc-icon name="arrowUpRight"/></button>
+                </div>
               }
             } @else {
               <div class="files-empty">
@@ -104,7 +105,7 @@
     </div>
     <div class="command-group" role="group" aria-label="Правка">
       <button class="icon-button" title="Отменить (Ctrl+Z)" aria-label="Отменить" [disabled]="!store.canUndo()" (click)="store.undo()"><lc-icon name="undo"/></button>
-      <button class="icon-button" [title]="store.selectedGuide()!==null ? 'Удалить направляющую (Delete)' : 'Удалить фигуру (Delete)'" [attr.aria-label]="store.selectedGuide()!==null ? 'Удалить направляющую' : 'Удалить фигуру'" [disabled]="!store.canDeleteSelection()" (click)="store.deleteSelected()"><lc-icon name="delete"/></button>
+      <button class="icon-button" [title]="store.selectedDimension()!==null ? 'Удалить размер (Delete)' : store.selectedGuide()!==null ? 'Удалить направляющую (Delete)' : 'Удалить фигуру (Delete)'" [attr.aria-label]="store.selectedDimension()!==null ? 'Удалить размер' : store.selectedGuide()!==null ? 'Удалить направляющую' : 'Удалить фигуру'" [disabled]="!store.canDeleteSelection()" (click)="store.deleteSelected()"><lc-icon name="delete"/></button>
     </div>
     <div class="document-name" [title]="store.filename()">
       <span>{{store.filename()}}</span>
@@ -148,6 +149,9 @@
       @if (store.tool()==='pan') {
         <h2>Панорама</h2>
         <p>Потяните холст для перемещения. Колесо меняет масштаб вокруг указателя.</p>
+       } @else if (store.tool()==='dimension') {
+         <h2>Размер</h2>
+         <p>{{store.guideLayer().hidden?'Покажите слой направляющих':store.dimensionFirst()===null?'Выберите первую направляющую':'Выберите вторую параллельную направляющую'}}</p>
       } @else if (store.tool()==='fillet') {
         <h2>Скругление</h2>
         <label>Радиус, мм
@@ -163,6 +167,9 @@
           <select [value]="store.outward ? 'outside' : 'inside'" (change)="updateSide($event)">
             <option value="inside">Внутрь</option><option value="outside">Наружу</option>
           </select>
+        </label>
+        <label>Толщина линии, мм
+          <input type="number" min="0" step="any" [value]="thicknessFieldValue()" (focus)="beginThicknessInput()" (input)="updateThickness($event)" (blur)="finishThicknessInput($event)">
         </label>
         <p>Нажмите на границу прямоугольника или круга.</p>
       } @else if (store.tool()==='link') {
@@ -199,8 +206,8 @@
           <h2>{{store.tool()==='cursor' ? 'Нет выделения' : 'Новая фигура'}}</h2>
           <p>{{store.tool()==='cursor' ? 'Выберите фигуру на холсте.' : 'Нарисуйте фигуру на холсте.'}}</p>
         }
-        <label>Толщина линии
-          <input type="number" min="0" step="any" [value]="thickness()" (change)="updateNumber('thickness',$event)">
+        <label>Толщина линии, мм
+          <input type="number" min="0" step="any" [value]="thicknessFieldValue()" (focus)="beginThicknessInput()" (input)="updateThickness($event)" (blur)="finishThicknessInput($event)">
         </label>
         @if (!store.shape()?.source_id) {
           <label>Поворот, °
@@ -254,21 +261,34 @@
           (click)="store.chooseTool('fillet')"><lc-icon name="fillet"/></button>
         <button class="rail-button" title="Контур" aria-label="Контур" [attr.aria-pressed]="store.tool()==='contour'"
           (click)="store.chooseTool('contour')"><lc-icon name="contour"/></button>
+        <button class="rail-button" title="Размер" aria-label="Размер" [attr.aria-pressed]="store.tool()==='dimension'"
+          (click)="store.chooseTool('dimension')"><lc-icon name="dimension"/></button>
         <button class="rail-button" title="Шаблоны" aria-label="Шаблоны" [attr.aria-pressed]="store.tool()==='template'"
           (click)="showDialog('templates')"><lc-icon name="template"/></button>
       </div>
     </aside>
     <main class="workspace" aria-label="Рабочая область">
       <lc-canvas #view></lc-canvas>
+      <nav class="sheet-tabs" aria-label="Листы проекта">
+        <div class="sheet-tab-list">
+          @for(index of store.pageIndices(); track index) {
+            <button type="button" class="sheet-tab" [attr.aria-pressed]="store.activePage()===index"
+              (click)="switchPage(index)" (contextmenu)="openSheetMenu($event,index)">Лист {{index+1}}</button>
+          }
+        </div>
+        <button type="button" class="sheet-add" title="Добавить лист" aria-label="Добавить лист"
+          [disabled]="!store.canAddPage()" (click)="addPage()">+</button>
+      </nav>
       <footer class="status">
         <span>{{store.document()?.width_cm}} × {{store.document()?.height_cm}} см</span>
         <span>Колесо — масштаб · Средняя кнопка — перемещение</span>
       </footer>
     </main>
-    <aside class="layers-panel" aria-label="Слои">
-      <header class="layers-heading"><h2>Слои</h2><span>{{(store.document()?.objects?.length ?? 0)+1}}</span></header>
+    <aside class="layers-panel" aria-label="Слои" [class.layers-collapsed]="layersCollapsed()">
+      <header class="layers-heading"><h2><button class="layers-toggle" type="button" [attr.aria-expanded]="!layersCollapsed()" aria-controls="layers-list"
+        [title]="layersCollapsed()?'Развернуть слои':'Свернуть слои'" [attr.aria-label]="layersCollapsed()?'Развернуть слои':'Свернуть слои'" (click)="toggleLayersPanel()"><lc-icon name="layers"/>@if (!layersCollapsed()) {<span class="layers-title">Слои</span>}</button></h2><span>{{(store.document()?.objects?.length ?? 0)+1}}</span></header>
       @if (store.document(); as doc) {
-        <div class="layers-list">
+        <div class="layers-list" id="layers-list">
           <div class="layer-row guide-layer-row" [class.layer-selected]="store.guideLayerSelected()" [class.layer-hidden]="store.guideLayer().hidden">
             <button class="layer-name" title="Верхний слой направляющих" (click)="store.selectGuide(null)"
               [attr.aria-pressed]="store.guideLayerSelected()">Направляющие</button>
@@ -300,6 +320,24 @@
       }
     </aside>
   </div>
+  }
+  @if (sheetMenu(); as menu) {
+    <div class="sheet-context-menu" role="menu" [style.left.px]="menu.x" [style.top.px]="menu.y" (contextmenu)="$event.preventDefault()">
+      <button type="button" role="menuitem" [disabled]="!store.canDeletePage(menu.index)"
+        [title]="store.canDeletePage(menu.index)?'':'Нельзя удалить последний лист'" (click)="requestDeletePage(menu.index)">Удалить лист</button>
+    </div>
+  }
+  @if (deletePagePrompt() !== null) {
+    <div class="overlay close-overlay" (click)="deletePagePrompt.set(null)">
+      <section class="dialog close-dialog delete-page-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-page-title" aria-describedby="delete-page-message" (click)="$event.stopPropagation()">
+        <h2 id="delete-page-title">Удалить лист?</h2>
+        <p id="delete-page-message">На листе {{(deletePagePrompt() ?? 0)+1}} есть объекты или направляющие. Лист и его содержимое будут удалены.</p>
+        <div class="close-actions">
+          <button #cancelDeletePage type="button" (click)="deletePagePrompt.set(null)">Отмена</button>
+          <button class="primary" type="button" (click)="confirmDeletePage()">Удалить</button>
+        </div>
+      </section>
+    </div>
   }
   @if (error() && !closePrompt()) {
     <div class="error" role="alert">{{error()}} <button aria-label="Закрыть сообщение" (click)="error.set('')">×</button></div>

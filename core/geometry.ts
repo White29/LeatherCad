@@ -2,7 +2,7 @@ import {Bounds, CadDocument, Shape} from './document';
 import {polygonBounds, offsetPolygon, validPolygon} from './polygon';
 import {roundedPolygonLength, roundedPolygonDistance, roundedPolygonContains, offsetPolygonRadii, fitPolygonRadii} from './polygon-fillet';
 import {polylineLength, polylineBoundaryDistance, sameVertex, uniquePolylineVertices, validPolyline, closedPolylineVertices} from './polyline';
-import {PIXELS_PER_CM} from './units';
+import {strokeThicknessCm} from './units';
 
 export type Point = [number, number];
 export function bounds(coords: Bounds): Bounds {
@@ -197,7 +197,7 @@ export function boundaryDistance(shape: Shape, point: Point): number {
 export function outlinePickDistance(shape:Shape,point:Point):number {
   const nominal=boundaryDistance(shape,point);
   if(shape.template)return nominal;
-  const width=shape.thickness/PIXELS_PER_CM;
+  const width=strokeThicknessCm(shape.thickness);
   if(shape.type==='line'||shape.type==='polyline'||shape.direction==='center')return Math.max(0,nominal-width/2);
   if(shape.type==='polygon'){
     const inside=roundedPolygonContains(shape.vertices_cm??[],shape.radii_cm??[],point);
@@ -212,12 +212,12 @@ export function outlinePickDistance(shape:Shape,point:Point):number {
 
 /** Pick the nearest eligible outline; a tie prefers the uppermost layer. */
 export function hitOutlineIndex(shapes:readonly Shape[],point:Point,tolerance:number,invalid:ReadonlySet<string>,
-  closed=false,exclude=-1):number {
+  closed=false,exclude=-1,nominalOnly=closed):number {
   let nearest=-1,distance=tolerance;
   shapes.forEach((shape,i)=>{
     if(i===exclude||shape.layer_hidden||shape.layer_locked||invalid.has(shape.shape_id??'')||
        (closed&&(shape.type==='line'||shape.type==='polyline')))return;
-    const d=closed?boundaryDistance(shape,point):outlinePickDistance(shape,point);
+    const d=nominalOnly?boundaryDistance(shape,point):outlinePickDistance(shape,point);
     if(d<=distance){nearest=i;distance=d;}
   });
   return nearest;

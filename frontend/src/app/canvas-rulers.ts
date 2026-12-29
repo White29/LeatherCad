@@ -19,7 +19,8 @@ export function drawingColours(canvas: HTMLCanvasElement) {
   return {
     desk: colour('desk'), sheet: colour('sheet'), grid: colour('grid'),
     guide: colour('guide'), border: colour('rule'), ruler: colour('ruler'),
-    tick: colour('tick'), label: colour('muted'), selection: colour('selection')
+    tick: colour('tick'), label: colour('muted'), selection: colour('selection'),
+    fontFamily: css.fontFamily
   };
 }
 type Colours = ReturnType<typeof drawingColours>;
@@ -31,7 +32,7 @@ export function drawRuler(canvas: HTMLCanvasElement, ticks: RulerTick[], vertica
   const width = canvas.clientWidth, height = canvas.clientHeight;
   ctx.fillStyle = colours.ruler;
   ctx.fillRect(0, 0, width, height);
-  ctx.font = '10px "Segoe UI", sans-serif';
+  ctx.font = '10px '+colours.fontFamily;
   ctx.textBaseline = 'alphabetic';
   for (const tick of ticks) {
     const position = Math.round(tick.position);

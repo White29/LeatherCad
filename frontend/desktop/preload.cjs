@@ -14,5 +14,6 @@ contextBridge.exposeInMainWorld('leatherCadDesktop', {
   save: (text, saveAs) => ipcRenderer.invoke('document:save', text, saveAs),
   recent: () => ipcRenderer.invoke('document:recent'),
   createProject: (name, text) => ipcRenderer.invoke('document:create-project', name, text),
+  revealRecent: id => ipcRenderer.invoke('document:reveal-recent', id),
   openRecent: id => ipcRenderer.invoke('document:open-recent', id)
 });

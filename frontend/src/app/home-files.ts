@@ -7,9 +7,12 @@ export function fileType(name: string): Exclude<FileFilter,'all'> {
   return extension==='lcad' || extension==='leathercad' || extension==='json' ? extension : 'other';
 }
 const byName=(a:RecentProject,b:RecentProject)=>a.name.localeCompare(b.name,'ru',{numeric:true});
+export function availableFiles(files: readonly RecentProject[]): RecentProject[] {
+  return files.filter(file=>file.available!==false);
+}
 export function filterFiles(files: readonly RecentProject[], query: string, filter: FileFilter, sort: FileSort): RecentProject[] {
   const needle=query.trim().toLocaleLowerCase('ru');
-  return files.filter(file=>(filter==='all'||fileType(file.name)===filter) &&
+  return availableFiles(files).filter(file=>(filter==='all'||fileType(file.name)===filter) &&
     (!needle||[file.name,file.path].some(value=>value.toLocaleLowerCase('ru').includes(needle))))
     .sort((a,b)=>{
       switch(sort){

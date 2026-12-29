@@ -1,3 +1,4 @@
+import {DEFAULT_STROKE_THICKNESS} from './units';
 export type ShapeType = 'rectangle' | 'circle' | 'line' | 'polygon' | 'polyline';
 export type Direction = 'inside' | 'outside' | 'center';
 export type TemplateKind = 'card' | 'passport' | 'banknote';
@@ -12,7 +13,7 @@ export interface Shape {
   coords: Bounds;
   vertices_cm?: Vertex[];
   color: string;
-  thickness: number;
+  thickness: number; // Version-1 persisted stroke width (historical CSS px).
   direction: Direction;
   angle: number;
   radii_cm?: number[];
@@ -28,6 +29,13 @@ export interface Guide {
   guide_id?: string;
   copy_source_id?: string;
   copy_origin_cm?: number;
+}
+/** A perpendicular dimension between two identified parallel guides, on the same sheet. */
+export interface GuideDimension {
+  dimension_id:string;
+  first_guide_id:string;
+  second_guide_id:string;
+  position_cm:number; // Coordinate along the guides, not the measured distance.
 }
 /** Fixed topmost, non-geometric layer for ruler guides. */
 export type GuideStyle = 'solid' | 'dashed' | 'dash-dot';
@@ -55,6 +63,7 @@ export interface CadDocument {
   height_cm: number;
   objects: Shape[];
   guides?: Guide[];
+  guide_dimensions?: GuideDimension[];
   guide_layer?: GuideLayer;
 }
 /** Circles and ellipses share the same persisted shape type. */
@@ -83,7 +92,7 @@ export function newDocument(width: number, height: number): CadDocument {
 }
 export const DEFAULT_SHAPE_COLOR='#000000';
 export function newShape(type: ShapeType, coords: Bounds): Shape {
-  return {type, coords, color: DEFAULT_SHAPE_COLOR, thickness: 2, direction: type==='line'||type==='polyline' ? 'center' : 'inside', angle: 0};
+  return {type, coords, color: DEFAULT_SHAPE_COLOR, thickness: DEFAULT_STROKE_THICKNESS, direction: type==='line'||type==='polyline' ? 'center' : 'inside', angle: 0};
 }
 export function templateShape(kind: TemplateKind, x: number, y: number): Shape {
   const t = TEMPLATES[kind];

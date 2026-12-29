@@ -1,16 +1,19 @@
 import type {EditorReactivity} from './reactivity';
+import {DEFAULT_STROKE_THICKNESS, DEFAULT_CONTOUR_THICKNESS} from '../core/units';
 import {Bounds, CadDocument, Guide, GuideLayer, GuideStyle, GUIDE_STYLES, guideAppearance, DEFAULT_SHAPE_COLOR, Shape, ShapeType, TemplateKind, newDocument, newShape, templateShape, positive, displayMillimetres} from '../core/document';
 import {Point, bounds, center, corners, rectangleAsPolygon, removeShapeVertices, dependentContourIds, selectedVertexRadii, lineEnds, rotate, fitRadii, boundaryDistance, outlinePickDistance, hitOutlineIndex, offsetShape, updateContours} from '../core/geometry';
-import {decodeDocument} from '../core/document-codec';
+import {CadProject, decodeProject, MAX_PROJECT_PAGES} from '../core/project-codec';
 import {marqueeLayerIds, toggleLayerSelection} from '../core/marquee';
 import {insertPolygonVertex, polygonBounds, polygonCentroid, validPolygon, snapPolygonVertex, nearestVertexIndex, vertexSelectionAfterClick, MAX_VERTICES} from '../core/polygon';
 import {fitPolygonRadii, insertRoundedPolygonVertex} from '../core/polygon-fillet';
 import {validPolyline, polylineCenter, sameVertex, snapLineEndpoint, movePolylineVertex, closedPolylineVertices} from '../core/polyline';
 import {snapPointToGuides, snapTranslationToGuides, duplicateGuideAt, moveGuideAt, snapDrawingPoint, ellipseDragBounds} from '../core/guides';
 import {normalizeLayers, geometryEditable, validLayerName, reorderLayers} from '../core/layers';
+import {hitGuideDimension} from '../core/dimensions';
+import {hitGuide} from '../core/guides';
 
-export type Tool = 'cursor' | 'pan' | Exclude<ShapeType,'polygon'|'polyline'> | 'fillet' | 'contour' | 'template' | 'link';
-export type ShapeContextTarget={layerId:number;vertices:readonly number[];enabled:boolean;radiiMm:{order:number;radius:number}[]};
+export type Tool = 'cursor' | 'pan' | Exclude<ShapeType,'polygon'|'polyline'> | 'fillet' | 'contour' | 'template' | 'link' | 'dimension';
+export type ShapeContextTarget={layerId:number;action:'convert'|'deleteVertices'|'detachContour';sourceId?:string;vertices:readonly number[];enabled:boolean;radiiMm:{order:number;radius:number}[]};
 type Gesture = {kind: 'draw' | 'move' | 'resize' | 'vertex'; start: Point; original: Shape; before: CadDocument; handle?: number; circleSnapSide?:number; moved?:boolean};
 
 /** Owns document mutations and history. No Angular or DOM dependency. */
@@ -18,6 +21,13 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   return new class EditorStore {
   private readonly documentState=signal<CadDocument | null>(null);
   readonly document=this.documentState.asReadonly();
+  private readonly activePageState=signal(0);
+  readonly activePage=this.activePageState.asReadonly();
+  private readonly pageCountState=signal(0);
+  readonly pageCount=this.pageCountState.asReadonly();
+  readonly pageIndices=computed(()=>Array.from({length:this.pageCount()},(_,i)=>i));
+  readonly canAddPage=computed(()=>this.pageCount()>0&&this.pageCount()<MAX_PROJECT_PAGES);
+  private pageSessions:{document:CadDocument;history:CadDocument[]}[]=[];
   readonly tool=signal<Tool>('cursor');
   readonly selected=signal<number | null>(null);
   private readonly vertexSelection=signal<ReadonlySet<number>>(new Set());
@@ -30,11 +40,13 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   private lineChain: {layerId:number|null;last:Point}|null=null;
   private linePressed=false;
   readonly selectedGuide=signal<number | null>(null);
+  readonly selectedDimension=signal<string|null>(null);
+  readonly dimensionFirst=signal<number|null>(null);
   readonly guideLayerSelected=signal(false);
   readonly guideLayer=computed<GuideLayer>(()=>this.document()?.guide_layer ?? {hidden:false,locked:false});
   readonly guideAppearance=computed(()=>guideAppearance(this.guideLayer()));
   readonly guidesEditable=computed(()=>!this.guideLayer().hidden && !this.guideLayer().locked);
-  readonly canDeleteSelection=computed(()=>this.selectedGuide()!==null ? this.guidesEditable() :
+  readonly canDeleteSelection=computed(()=>this.selectedDimension()!==null ? !this.guideLayer().hidden : this.selectedGuide()!==null ? this.guidesEditable() :
     !!this.shape() || this.marqueeSelection().size>0);
   readonly shape=computed(()=>this.document()?.objects[this.selected() ?? -1] ?? null);
   readonly canLink = computed(() => {
@@ -50,12 +62,14 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   readonly gridVisible=signal(true);
   readonly canUndo=signal(false);
   readonly dirty=signal(false);
-  style: Pick<Shape,'color'|'thickness'|'direction'|'angle'>={color:DEFAULT_SHAPE_COLOR,thickness:2,direction:'inside',angle:0};
+  style: Pick<Shape,'color'|'thickness'|'direction'|'angle'>={color:DEFAULT_SHAPE_COLOR,thickness:DEFAULT_STROKE_THICKNESS,direction:'inside',angle:0};
+  contourThickness=DEFAULT_CONTOUR_THICKNESS;
   radius=1; // 10 mm in the centimetre model.
   offset=3;
   outward=false;
   private history: CadDocument[]=[];
   private colorBefore: CadDocument | null=null;
+  private thicknessBefore: CadDocument | null=null;
   private guideEditBefore: CadDocument | null=null;
   private gesture: Gesture | null=null;
   private groupGesture: {start:Point; before:CadDocument; roots:Set<number>} | null=null;
@@ -63,30 +77,86 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
 
   create(width: number, height: number): void {
     if (!positive(width) || !positive(height)) throw new Error('Некорректный размер холста');
-    this.replace(newDocument(width,height),'Без имени.lcad');
+    this.replace({pages:[newDocument(width,height)],activePage:0},'Без имени.lcad');
   }
   open(text: string, name: string): void {
-    this.replace(decodeDocument(text),name);
+    this.replace(decodeProject(text),name);
   }
-  private replace(doc: CadDocument, name: string): void {
+  /** The active sheet's current document plus all inactive sheets (history is session-only). */
+  project():CadProject|null {
+    const active=this.document(),index=this.activePage();
+    if(!active||!this.pageSessions.length)return null;
+    return {pages:this.pageSessions.map((session,i)=>i===index?active:session.document),activePage:index};
+  }
+  private rememberPage():void {
+    const doc=this.document(),index=this.activePage();
+    if(doc&&this.pageSessions[index])this.pageSessions[index]={document:doc,history:this.history};
+  }
+  private activatePage(index:number):void {
+    const session=this.pageSessions[index];
+    this.activePageState.set(index);
+    this.history=session.history;
+    this.documentState.set(session.document);
+    this.invalid.set(updateContours(session.document));
+    this.setSelected(null);
+    this.tool.set('cursor');
+    this.canUndo.set(this.history.length>0);
+    this.message.set('');
+  }
+  switchPage(index:number):boolean {
+    if(!Number.isInteger(index)||index<0||index>=this.pageSessions.length||index===this.activePage())return false;
+    this.cancelCurrentAction();this.rememberPage();
+    this.activatePage(index);
+    return true;
+  }
+  addPage():boolean {
+    const doc=this.document();
+    if(!doc||!this.canAddPage())return false;
+    this.cancelCurrentAction();this.rememberPage();
+    // Inherit only the sheet's dimensions, not any drawing, guide, or history.
+    this.pageSessions.push({document:newDocument(doc.width_cm,doc.height_cm),history:[]});
+    this.pageCountState.set(this.pageSessions.length);
+    this.activatePage(this.pageSessions.length-1);
+    this.dirty.set(true);
+    return true;
+  }
+  canDeletePage(index:number):boolean {
+    return this.pageSessions.length>1&&Number.isInteger(index)&&index>=0&&index<this.pageSessions.length;
+  }
+  pageHasContent(index:number):boolean {
+    const doc=index===this.activePage()?this.document():this.pageSessions[index]?.document;
+    return !!doc&&(doc.objects.length>0||(doc.guides?.length??0)>0);
+  }
+  /** Removing a sheet never changes the history of surviving sheets. */
+  deletePage(index:number,confirmed=false):boolean {
+    if(!this.canDeletePage(index)||(!confirmed&&this.pageHasContent(index)))return false;
+    const active=this.activePage();
+    this.cancelCurrentAction();this.rememberPage();
+    this.pageSessions.splice(index,1);
+    this.pageCountState.set(this.pageSessions.length);
+    if(index===active)this.activatePage(Math.min(index,this.pageSessions.length-1));
+    else if(index<active)this.activePageState.set(active-1);
+    this.dirty.set(true);
+    return true;
+  }
+  private replace(project:CadProject, name: string): void {
     this.colorBefore=null;
+    this.thicknessBefore=null;
     this.guideEditBefore=null;
     this.finishLine();
     this.clearGuideSelection();
     this.clearMarqueeSelection();
     this.groupGesture=null;
-    doc.objects=normalizeLayers(doc.objects);
-    this.history=[];
+    this.pageSessions=project.pages.map(document=>{
+      document.objects=normalizeLayers(document.objects);
+      return {document,history:[]};
+    });
+    this.pageCountState.set(this.pageSessions.length);
     this.gesture=null;
     this.linkTarget=null;
-    this.documentState.set(doc);
-    this.invalid.set(updateContours(doc));
-    this.setSelected(null);
-    this.tool.set('cursor');
+    this.activatePage(project.activePage);
     this.filename.set(name);
     this.dirty.set(false);
-    this.canUndo.set(false);
-    this.message.set('');
   }
   private publish(doc: CadDocument): void {
     doc.objects=normalizeLayers(doc.objects);
@@ -164,6 +234,12 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     const doc=this.document();
     if (!doc) return -1;
     return hitOutlineIndex(doc.objects,p,tolerance,this.invalid(),closed,exclude);
+  }
+  /** For hover and click alike: nearest eligible closed outline, with the cursor's painted-stroke hit zone. */
+  contourTarget(p:Point,tolerance:number):number {
+    const doc=this.document();
+    if(!doc||this.tool()!=='contour')return -1;
+    return hitOutlineIndex(doc.objects,p,tolerance,this.invalid(),true,-1,false);
   }
   private setSelected(index:number|null):void {
     if(index===null||this.selected()!==index)this.clearVertexSelection();
@@ -290,11 +366,12 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   }
 
   pointerDown(p: Point, tolerance: number, guideTolerance=tolerance,additiveVertex=false): boolean | void {
+    const tool=this.tool();
+    if(tool==='dimension'){this.pickDimensionGuide(p,tolerance);return;}
     this.clearGuideSelection();
     this.finishColorEdit();
     const doc=this.document();
     if (!doc) return;
-    const tool=this.tool();
     if (tool==='pan') return;
     if (tool==='line') {this.startLine(p,tolerance,guideTolerance);return;}
     const hit=this.hit(p,tolerance);
@@ -315,10 +392,10 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
       return;
     }
     if (tool==='contour') {
-      const source=doc.objects[this.hit(p,tolerance,true)];
+      const source=doc.objects[this.contourTarget(p,tolerance)];
       if (!source) return;
       try {
-        const contour=offsetShape(source,this.offset,this.outward,this.style.thickness);
+        const contour=offsetShape(source,this.offset,this.outward,this.contourThickness);
         contour.color=this.style.color;
         const before=structuredClone(doc);
         contour.source_id=this.identify(source);
@@ -354,6 +431,10 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
       }
       if(this.shouldClearVertexSelection(p,tolerance)){
         this.clearVertexSelection();return hit<0;
+      }
+      if(hit<0&&!this.hasSelectedVertex(p,tolerance)&&!this.guideLayer().hidden){
+        const id=hitGuideDimension(doc.guide_dimensions??[],doc.guides??[],p,tolerance);
+        if(id!==null){this.clearMarqueeSelection();this.setSelected(null);this.selectedDimension.set(id);return;}
       }
       const group=this.marqueeSelection();
       if (hit>=0 && group.has(doc.objects[hit].layer_id ?? -1)) {
@@ -401,14 +482,22 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     const vertex=(s:Shape):number=>nearestVertexIndex(this.shapeVertices(s),p,tolerance);
     let index=this.selected()??-1,shape=doc.objects[index],handle=-1;
     if(editable(shape))handle=vertex(shape);
-    if(handle<0){index=this.hit(p,tolerance);shape=doc.objects[index];if(!editable(shape))return null;handle=vertex(shape);}
+    // A selected vertex keeps priority. Otherwise a linked contour is a distinct context action.
+    const hit=this.hit(p,tolerance),linked=doc.objects[hit];
+    if((handle<0||!this.vertexSelection().has(handle))&&linked?.source_id){
+      if(!this.canEdit(linked)||linked.template||this.invalid().has(linked.shape_id??''))return null;
+      this.clearGuideSelection();this.clearMarqueeSelection();this.finishColorEdit();
+      this.setSelected(hit);
+      return {layerId:linked.layer_id!,action:'detachContour',sourceId:linked.source_id,vertices:[],enabled:true,radiiMm:[]};
+    }
+    if(handle<0){index=hit;shape=doc.objects[index];if(!editable(shape))return null;handle=vertex(shape);}
     if(handle>=0&&(index!==this.selected()||!this.vertexSelection().has(handle)))return null;
     if(handle<0&&shape.type!=='rectangle')return null;
     this.clearGuideSelection();this.clearMarqueeSelection();this.finishColorEdit();
     this.setSelected(index);
     const vertices=handle<0?[]:[...this.vertexSelection()];
     const radiiMm=selectedVertexRadii(shape,vertices).map(({order,radiusCm})=>({order,radius:displayMillimetres(radiusCm)}));
-    return {layerId:shape.layer_id!,vertices,
+    return {layerId:shape.layer_id!,action:vertices.length===0?'convert':'deleteVertices',vertices,
       enabled:vertices.length===0?!!rectangleAsPolygon(shape):removeShapeVertices(shape,vertices).kind!=='invalid',
       radiiMm};
   }
@@ -416,17 +505,36 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   applyShapeContext(target:ShapeContextTarget):void {
     const doc=this.document(),index=this.selected(),shape=this.shape();
     if(!doc||index===null||!shape||shape.layer_id!==target.layerId||!target.enabled||this.tool()!=='cursor'||
-      this.gesture||this.groupGesture||shape.template||shape.source_id||!this.canEdit(shape))return;
-    if(!target.vertices.length){
+      this.gesture||this.groupGesture||shape.template||!this.canEdit(shape)||this.invalid().has(shape.shape_id??''))return;
+    if(target.action==='detachContour'){
+      if(!shape.source_id||shape.source_id!==target.sourceId)return;
+      this.detachContour(doc,index,shape);
+      return;
+    }
+    if(shape.source_id)return;
+    if(target.action==='convert'){
       const next=rectangleAsPolygon(shape);
       if(next)this.commitVertexShapeChange(doc,index,shape,next);
       return;
     }
+    if(target.action!=='deleteVertices'||!target.vertices.length)return;
     const selected=[...this.vertexSelection()];
     if(selected.length!==target.vertices.length||selected.some((v,i)=>v!==target.vertices[i]))return;
     const removal=removeShapeVertices(shape,target.vertices);
     if(removal.kind==='delete')this.deleteSelected();
     else if(removal.kind==='replace')this.commitVertexShapeChange(doc,index,shape,removal.shape);
+  }
+
+  /** Detach only the parent link, leaving the current geometry, layer and child links intact. */
+  private detachContour(doc:CadDocument,index:number,shape:Shape):void {
+    const before=structuredClone(doc),detached={...shape};
+    delete detached.source_id;
+    delete detached.offset_mm;
+    delete detached.offset_outward;
+    doc.objects[index]=detached;
+    this.clearVertexSelection();
+    this.publish(doc);this.commit(before);
+    this.message.set('Контур отвязан');
   }
 
   /** Double-click a straight edge to insert a vertex, never convert by clicking a corner. */
@@ -621,7 +729,31 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     Object.assign(s,change);
     this.publish(doc); this.commit(before);
   }
+  /** Live stroke edits are coalesced into one history step per input session. */
+  setLiveThickness(value:number):void {
+    if(!Number.isFinite(value)||value<0.000001||value>100000)return;
+    const doc=this.document(),index=this.selected();
+    if(!doc||index===null||this.tool()==='contour'){
+      this.finishColorEdit();
+      if(this.tool()==='contour')this.contourThickness=value;
+      else this.style.thickness=value;
+      return;
+    }
+    const shape=doc.objects[index];
+    if(!shape||shape.template||shape.layer_hidden||shape.layer_locked||shape.thickness===value)return;
+    if(this.colorBefore||this.guideEditBefore)this.finishColorEdit();
+    this.thicknessBefore??=structuredClone(doc);
+    shape.thickness=value;
+    this.publish(doc);
+    this.dirty.set(true);this.canUndo.set(true);
+  }
+  finishThicknessEdit():void {
+    const before=this.thicknessBefore;
+    this.thicknessBefore=null;
+    if(before){this.commit(before);this.canUndo.set(this.history.length>0);}
+  }
   setSelectedColor(color: string): void {
+    this.finishThicknessEdit();
     if(this.guideLayerSelected()){this.setGuideLayerColor(color);return;}
     const doc=this.document(), index=this.selected();
     const shape=index===null ? null : doc?.objects[index];
@@ -633,6 +765,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     this.dirty.set(true);
   }
   finishColorEdit(): void {
+    this.finishThicknessEdit();
     this.finishGuideOffsetEdit();
     const before=this.colorBefore;
     this.colorBefore=null;
@@ -712,6 +845,8 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   }
   deleteSelected(): void {
     this.finishLine();
+    const dimension=this.selectedDimension();
+    if(dimension!==null){this.deleteGuideDimension(dimension);return;}
     if (this.marqueeSelection().size) {this.deleteMarqueeSelection(); return;}
     const guide=this.selectedGuide();
     if (guide!==null) {this.setGuide(guide,null); return;}
@@ -761,6 +896,8 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   }
   clearGuideSelection(): void {
     this.finishGuideOffsetEdit();
+    this.dimensionFirst.set(null);
+    this.selectedDimension.set(null);
     this.selectedGuide.set(null);
     this.guideLayerSelected.set(false);
   }
@@ -773,6 +910,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   }
   /** One shared appearance for all current and future guides, persisted with the layer. */
   setGuideLayerColor(color:string):void {
+    this.finishThicknessEdit();
     const doc=this.document();
     if(!doc||!this.guideLayerSelected()||
        !/^#[0-9a-f]{6}$/i.test(color)||color.toLowerCase()===this.guideAppearance().color.toLowerCase())return;
@@ -797,7 +935,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     const before=structuredClone(doc), layer={...this.guideLayer()};
     layer[flag]=!layer[flag];
     const next={...doc,guide_layer:layer};
-    if (layer.hidden) this.selectedGuide.set(null);
+    if(layer.hidden){this.selectedGuide.set(null);this.dimensionFirst.set(null);this.selectedDimension.set(null);}
     this.publish(next); this.commit(before);
   }
   setGuide(index: number | null, guide: Guide | null): void {
@@ -819,9 +957,64 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     const before=structuredClone(doc), next={...doc};
     if (guides.length) next.guides=guides;
     else delete next.guides;
+    if(next.guide_dimensions){
+      const ids=new Set(guides.map(g=>g.guide_id));
+      next.guide_dimensions=next.guide_dimensions.filter(d=>ids.has(d.first_guide_id)&&ids.has(d.second_guide_id));
+      if(!next.guide_dimensions?.length)delete next.guide_dimensions;
+    }
     if (!next.guide_layer) next.guide_layer={hidden:false,locked:false};
     this.publish(next); this.commit(before);
     this.selectGuide(guide ? (index ?? guides.length-1) : null);
+  }
+  /** Share hover and click resolution; after the first click only a distinct parallel guide is eligible. */
+  dimensionTarget(p:Point,tolerance:number):number|null {
+    const doc=this.document();
+    if(!doc||this.tool()!=='dimension'||this.guideLayer().hidden)return null;
+    const guides=doc.guides??[],first=this.dimensionFirst(),a=first===null?undefined:guides[first];
+    return hitGuide(guides,p,tolerance,(g,i)=>!a||(i!==first&&a.axis===g.axis&&Math.abs(a.position_cm-g.position_cm)>1e-8));
+  }
+  /** First click chooses a guide, second click places a dimension at that cursor coordinate. */
+  pickDimensionGuide(p:Point,tolerance:number):void {
+    const doc=this.document();
+    if(!doc||this.tool()!=='dimension'||this.guideLayer().hidden)return;
+    const guides=doc.guides??[],index=this.dimensionTarget(p,tolerance);
+    if(index===null){
+      if(this.dimensionFirst()!==null&&hitGuide(guides,p,tolerance)!==null)this.message.set('Выберите другую параллельную направляющую');
+      return;
+    }
+    const first=this.dimensionFirst();
+    if(first===null||!guides[first]){
+      this.dimensionFirst.set(index);this.message.set('');return;
+    }
+    const a=guides[first],b=guides[index];
+    const position=p[a.axis==='x'?1:0];
+    if(!Number.isFinite(position)||Math.abs(position)>1000000)return;
+    this.finishColorEdit();
+    const before=structuredClone(doc);
+    const firstId=a.guide_id??crypto.randomUUID(),secondId=b.guide_id??crypto.randomUUID();
+    const identified=guides.map((g,i)=>i===first?{...g,guide_id:firstId}:i===index?{...g,guide_id:secondId}:g);
+    const dimension={dimension_id:crypto.randomUUID(),first_guide_id:firstId,second_guide_id:secondId,position_cm:position};
+    this.publish({...doc,guides:identified,guide_dimensions:[...(doc.guide_dimensions??[]),dimension]});
+    this.commit(before);
+    this.dimensionFirst.set(null);this.message.set('');
+  }
+  deleteGuideDimension(id:string):void {
+    const doc=this.document();
+    if(!doc||this.guideLayer().hidden||!doc.guide_dimensions?.some(d=>d.dimension_id===id))return;
+    this.finishColorEdit();
+    const before=structuredClone(doc),next:CadDocument={...doc,guide_dimensions:doc.guide_dimensions.filter(d=>d.dimension_id!==id)};
+    if(!next.guide_dimensions?.length)delete next.guide_dimensions;
+    this.selectedDimension.set(null);this.publish(next);this.commit(before);
+  }
+  /** Both guides are created atomically, on the active page and in one undo step. */
+  addGuidePair(point:Point):void {
+    this.finishColorEdit();this.endGesture();
+    const doc=this.document();
+    if(!doc||!this.guidesEditable()||point.some(value=>!Number.isFinite(value)||Math.abs(value)>1000000))return;
+    const guides:Guide[]=[...(doc.guides??[]),{axis:'x',position_cm:point[0]},{axis:'y',position_cm:point[1]}];
+    const before=structuredClone(doc);
+    this.publish({...doc,guides,guide_layer:doc.guide_layer??{hidden:false,locked:false}});this.commit(before);
+    this.selectGuide(null);
   }
   duplicateGuide(index:number,position:number):void {
     this.finishColorEdit();this.endGesture();
@@ -834,6 +1027,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     this.selectGuide(guides.length-1);
   }
   editGuideOffset(index:number,position:number):void {
+    this.finishThicknessEdit();
     const doc=this.document(),guide=doc?.guides?.[index];
     if(!doc||!guide||guide.copy_origin_cm===undefined||this.selectedGuide()!==index||!this.guidesEditable()||
       !Number.isFinite(position)||Math.abs(position)>1000000||position===guide.position_cm)return;

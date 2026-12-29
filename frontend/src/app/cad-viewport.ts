@@ -1,8 +1,8 @@
 import type {Point} from '../../../core/geometry';
-import {PIXELS_PER_CM} from '../../../core/units';
 export {PIXELS_PER_CM} from '../../../core/units';
 
-const FIT_MARGIN = 24;
+// Fit is a viewport operation, independent of the legacy physical stroke conversion.
+const FIT_MARGIN = 12;
 
 export class CadViewport {
   private width = 0;
@@ -21,8 +21,7 @@ export class CadViewport {
     this.sheetHeight = sheetHeight;
     this.fitScale = Math.min(
       Math.max(1, width - FIT_MARGIN * 2) / sheetWidth,
-      Math.max(1, height - FIT_MARGIN * 2) / sheetHeight,
-      PIXELS_PER_CM
+      Math.max(1, height - FIT_MARGIN * 2) / sheetHeight
     );
   }
 

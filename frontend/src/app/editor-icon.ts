@@ -4,6 +4,7 @@ import {Component, input} from '@angular/core';
 const paths = {
   visible: 'M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
   lock: 'M6 10h12v10H6z M8.5 10V7a3.5 3.5 0 0 1 7 0v3',
+  layers: 'M4 8h13v12H4z M7 8V4h13v12h-3',
   fileUpload: 'M6 3.5h8l4.5 4.7V20.5H6z M14 3.5v5h4.5 M12 17v-6 M9 14l3-3 3 3',
   project: 'M3.3 6h6l2 2h9.4v11H3.3z M9 14h6m-3-3v6',
   clock: 'M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17z M12 7v5l3 2',
@@ -27,6 +28,7 @@ const paths = {
   line: 'M6.3 17.7 17.7 6.3 M3.2 17.3h3.5v3.5H3.2z M17.3 3.2h3.5v3.5h-3.5z',
   fillet: 'M4 20v-6a10 10 0 0 1 10-10h6 M4 8V4h4',
   contour: 'M4 4.5h16v15H4z M7.5 8h9v8h-9z',
+  dimension: 'M3.5 5v14 M20.5 5v14 M4 12h16 M8 8.5 4 12l4 3.5 M16 8.5l4 3.5-4 3.5',
   link: 'M9.5 14.5l5-5 M8 11l-2.1 2.1a3.7 3.7 0 0 0 5.2 5.2l2.4-2.4 M10.5 8.1l2.4-2.4a3.7 3.7 0 0 1 5.2 5.2L16 13',
   template: 'M5 8h12.5v12H5z M8.5 8V4h12v12h-3 M8 12.5h6',
   resize: 'M4 9V4h5 M15 20h5v-5 M4.5 4.5l6 6 M19.5 19.5l-6-6',
