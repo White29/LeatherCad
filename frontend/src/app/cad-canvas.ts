@@ -3,6 +3,8 @@ import {EditorStore, ShapeContextTarget} from './editor-store';
 import {Guide, GuideAxis, guideDash, selectedGuideColor, Shape} from '../../../core/document';
 import {hitGuide, snapGuide, snapGuidePair, guideOffsetPosition, guideReference, guideHasPriority} from '../../../core/guides';
 import {dimensionGeometry} from '../../../core/dimensions';
+import {knifePreviewVertices} from '../../../core/knife';
+import {holeRowParts} from '../../../core/holes';
 import {uniquePolylineVertices, sameVertex} from '../../../core/polyline';
 import {roundedPolygonCorners} from '../../../core/polygon-fillet';
 import {isCrossingMarquee} from '../../../core/marquee';
@@ -71,7 +73,7 @@ const GUIDE_SNAP_SCREEN_PX=12;
     .ruler-corner, .horizontal-ruler { border-bottom: 1px solid var(--rule); }
     .horizontal-ruler, .vertical-ruler { touch-action: none; }
     .drawing { touch-action: none; cursor: crosshair; }
-    .drawing[data-tool=cursor] { cursor: default; }
+    .drawing[data-tool=cursor], .drawing[data-tool=holes] { cursor: default; }
     .drawing[data-tool=pan] { cursor: grab; }
     .drawing[data-tool=pan]:active { cursor: grabbing; }
     .guide-offset { position: fixed; z-index: 20; display: flex; align-items: center;
@@ -110,6 +112,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
   private circlePointer:Point|null=null;
   private contourHoverClient:Point|null=null;
   private dimensionHoverClient:Point|null=null;
+  private knifeHoverClient:Point|null=null;
   private guideDrag: {pointerId:number; capture:HTMLElement; index:number | null;
     guide:Guide; secondary?:Guide; initial:number; start:Point; moved:boolean; duplicate:boolean; manual:boolean; direction:number; valid:boolean} | null=null;
   private offsetEditor:{id:string;origin:number;direction:number;position:number}|null=null;
@@ -119,9 +122,9 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
 
   constructor() {
     effect(() => {
-      this.store.document(); this.store.selected(); if(this.store.tool()!=='contour')this.contourHoverClient=null; if(this.store.tool()!=='dimension'||this.store.guideLayer().hidden)this.dimensionHoverClient=null; this.store.invalid(); this.store.theme();
+      this.store.document(); this.store.selected(); if(this.store.tool()!=='contour'&&this.store.tool()!=='holes')this.contourHoverClient=null; if(this.store.tool()!=='dimension'||this.store.guideLayer().hidden)this.dimensionHoverClient=null; if(this.store.tool()!=='knife')this.knifeHoverClient=null; this.store.invalid(); this.store.theme();
       this.store.gridVisible(); this.store.selectedGuide(); this.store.dimensionFirst(); this.store.selectedDimension(); this.store.guideLayer(); this.store.marqueeSelection();
-      this.store.linePreview(); this.store.lineSnapMarker(); this.store.lineAlignment(); this.store.vertexAlignment();this.store.selectedVertices();
+      this.store.holesContour(); this.store.linePreview(); this.store.lineSnapMarker(); this.store.lineAlignment(); this.store.vertexAlignment();this.store.selectedVertices();
       this.schedule();
     });
   }
@@ -299,7 +302,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     }
     event.stopPropagation();
     if(event.key==='Escape'){
-      event.preventDefault();this.cancelInteraction();
+      event.preventDefault();this.cancelInteraction(true);
     }else if(event.key==='Delete'&&!this.guideDrag&&this.offsetEditor){
       const input=this.guideInput.nativeElement;
       const untouched=input.value===String(Number((Math.abs(this.offsetEditor.position-this.offsetEditor.origin)*10).toFixed(3)))&&input.selectionStart===0&&input.selectionEnd===input.value.length;
@@ -388,14 +391,19 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     this.activePointer = event.pointerId;
     this.canvas.nativeElement.setPointerCapture(event.pointerId);
     if (event.button === 1 || this.store.tool() === 'pan') {
-      this.contourHoverClient=null;this.dimensionHoverClient=null;
+      this.contourHoverClient=null;this.dimensionHoverClient=null;this.knifeHoverClient=null;
       this.panFrom = point;
       this.schedule();
     } else {
       const model=this.viewport.toModel(point);
       if(this.store.tool()==='circle')this.circlePointer=point;
-      if(this.store.tool()==='contour'){this.contourHoverClient=[event.clientX,event.clientY];this.schedule();}
+      if(this.store.tool()==='contour'||this.store.tool()==='holes'){this.contourHoverClient=[event.clientX,event.clientY];this.schedule();}
       if(this.store.tool()==='dimension'){this.dimensionHoverClient=[event.clientX,event.clientY];this.schedule();}
+      if(this.store.tool()==='knife'){
+        const target=this.store.resolveKnifeTarget(model,8/this.viewport.scale);
+        this.knifeHoverClient=target&&'blocked' in target?[event.clientX,event.clientY]:null;
+        this.schedule();
+      }
       if (this.store.pointerDown(model,8/this.viewport.scale,GUIDE_SNAP_SCREEN_PX/this.viewport.scale,event.shiftKey)) {
         this.marquee={start:model,startScreen:point,end:model,moved:false};
         this.schedule();
@@ -444,15 +452,18 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
 
   leaveCanvas():void {
     this.store.leaveLine();
-    if(this.contourHoverClient!==null||this.dimensionHoverClient!==null){this.contourHoverClient=null;this.dimensionHoverClient=null;this.schedule();}
+    if(this.contourHoverClient!==null||this.dimensionHoverClient!==null||this.knifeHoverClient!==null){this.contourHoverClient=null;this.dimensionHoverClient=null;this.knifeHoverClient=null;this.schedule();}
   }
 
   move(event: PointerEvent): void {
     if (this.guideDrag) {this.moveGuide(event); return;}
+    if(this.store.tool()==='knife'&&!this.panFrom&&(this.activePointer===null||this.activePointer===event.pointerId)){
+      this.knifeHoverClient=[event.clientX,event.clientY];this.schedule();return;
+    }
     if(this.store.tool()==='dimension'&&!this.panFrom&&(this.activePointer===null||this.activePointer===event.pointerId)){
       this.dimensionHoverClient=[event.clientX,event.clientY];this.schedule();return;
     }
-    if(this.store.tool()==='contour'&&!this.panFrom&&(this.activePointer===null||this.activePointer===event.pointerId)){
+    if((this.store.tool()==='contour'||this.store.tool()==='holes')&&!this.panFrom&&(this.activePointer===null||this.activePointer===event.pointerId)){
       this.contourHoverClient=[event.clientX,event.clientY];
       this.schedule();
       return;
@@ -508,13 +519,13 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
   }
 
   /** Release capture before reverting the draft, preventing a later mouse-up from committing it. */
-  cancelInteraction():void {
+  cancelInteraction(returnToCursor=false):void {
     this.closeContextMenu();
     this.cancelGuide();this.cancelMarquee();
     const id=this.activePointer;
-    this.activePointer=null;this.circlePointer=null;this.panFrom=null;this.contourHoverClient=null;this.dimensionHoverClient=null;
+    this.activePointer=null;this.circlePointer=null;this.panFrom=null;this.contourHoverClient=null;this.dimensionHoverClient=null;this.knifeHoverClient=null;
     if(id!==null&&this.canvas.nativeElement.hasPointerCapture(id))this.canvas.nativeElement.releasePointerCapture(id);
-    this.store.cancelCurrentAction();this.hideGuideOffset();
+    if(returnToCursor)this.store.escapeToCursor();else this.store.cancelCurrentAction();this.hideGuideOffset();
     const focused=document.activeElement;
     if(focused instanceof HTMLElement&&focused.matches('.rail-button'))focused.blur();
     this.schedule();
@@ -555,8 +566,9 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     event.preventDefault();this.closeContextMenu();
     if (!event.deltaY || this.marquee || this.guideDrag) return;
     this.viewport.zoomAt(this.screen(event), event.deltaY < 0 ? 1.2 : 1 / 1.2);
-    if(this.store.tool()==='contour'&&!this.panFrom)this.contourHoverClient=[event.clientX,event.clientY];
+    if((this.store.tool()==='contour'||this.store.tool()==='holes')&&!this.panFrom)this.contourHoverClient=[event.clientX,event.clientY];
     if(this.store.tool()==='dimension'&&!this.panFrom)this.dimensionHoverClient=[event.clientX,event.clientY];
+    if(this.store.tool()==='knife'&&!this.panFrom)this.knifeHoverClient=[event.clientX,event.clientY];
     this.schedule();
   }
 
@@ -567,10 +579,12 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
 
   /** Resolve the hover against the current viewport after zoom, resizing or model changes. */
   private hoveredContourIndex(el:HTMLCanvasElement):number {
-    if(this.store.tool()!=='contour'||!this.contourHoverClient)return -1;
+    const tool=this.store.tool();
+    if((tool!=='contour'&&tool!=='holes')||!this.contourHoverClient)return -1;
     const rect=el.getBoundingClientRect(),[x,y]=this.contourHoverClient;
     if(x<rect.left||x>rect.right||y<rect.top||y>rect.bottom)return -1;
-    return this.store.contourTarget(this.viewport.toModel([x-rect.left,y-rect.top]),8/this.viewport.scale);
+    const point=this.viewport.toModel([x-rect.left,y-rect.top]),tolerance=8/this.viewport.scale;
+    return tool==='holes'?this.store.holesTarget(point,tolerance):this.store.contourTarget(point,tolerance);
   }
 
   private draw(): void {
@@ -593,16 +607,18 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     ctx.translate(...origin);
     ctx.scale(scale, scale);
     const selected=this.store.selected(), invalid=this.store.invalid();
-    const contourMode=this.store.tool()==='contour',hovered=this.hoveredContourIndex(el);
+    const contourMode=this.store.tool()==='contour'||this.store.tool()==='holes',hovered=this.hoveredContourIndex(el),holes=this.store.holesContour();
     doc.objects.forEach((s,i)=>{
-      if (!s.layer_hidden && !invalid.has(s.shape_id ?? '')) this.paint(ctx,s,contourMode?i===hovered:this.store.isObjectSelected(i),colours.selection);
+      if (!s.layer_hidden && !invalid.has(s.shape_id ?? '')) this.paint(ctx,s,contourMode?(holes?holes.layer_id===s.layer_id:i===hovered):this.store.isObjectSelected(i),colours.selection);
     });
     ctx.restore();
+    const knifeVertices=this.drawKnifePreview(ctx,colours.selection);
     this.drawGuides(ctx,width,height);
     this.drawDimensions(ctx,colours.selection,colours.fontFamily);
     this.drawMarquee(ctx,colours.selection);
     this.drawLineAlignment(ctx,width,height,colours.guide);
     this.drawLinePreview(ctx,colours.selection,colours.sheet);
+    for(const point of knifeVertices)this.drawVertexMarker(ctx,this.viewport.toScreen(point),colours.sheet,colours.selection);
     // Interaction handles sit above all geometry and real/virtual guides.
     doc.objects.forEach((s,i)=>{
       if (s.layer_hidden || s.layer_locked || s.source_id || s.template || invalid.has(s.shape_id ?? '')) return;
@@ -621,13 +637,38 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
     });
   }
 
+  private drawKnifePreview(ctx:CanvasRenderingContext2D,colour:string):Point[] {
+    if(this.store.tool()!=='knife'||!this.knifeHoverClient||this.panFrom||this.guideDrag)return [];
+    const rect=this.canvas.nativeElement.getBoundingClientRect(),[x,y]=this.knifeHoverClient;
+    if(x<rect.left||x>rect.right||y<rect.top||y>rect.bottom)return [];
+    const model=this.viewport.toModel([x-rect.left,y-rect.top]);
+    const target=this.store.resolveKnifeTarget(model,8/this.viewport.scale);
+    if(!target)return [];
+    const shape=this.store.document()?.objects[target.index];
+    if(!shape)return [];
+    if('blocked' in target){
+      const warning=this.store.theme()==='dark'?'#dc7777':'#b84d4d';
+      // Draw the same nominal 2px outline used for ordinary selection,
+      // but never supply a trim or change the selected shape/document.
+      ctx.save();ctx.translate(...this.viewport.origin);ctx.scale(this.viewport.scale,this.viewport.scale);
+      this.paint(ctx,shape,true,warning);ctx.restore();return [];
+    }
+    ctx.save();ctx.strokeStyle=colour;ctx.lineWidth=2;ctx.lineJoin='round';ctx.beginPath();
+    for(const points of target.trim.removed){
+      ctx.moveTo(...this.viewport.toScreen(points[0]));
+      for(const p of points.slice(1))ctx.lineTo(...this.viewport.toScreen(p));
+    }
+    ctx.stroke();ctx.restore();
+    return knifePreviewVertices(shape,target.trim,model);
+  }
+
   private drawVertexMarker(ctx:CanvasRenderingContext2D,[x,y]:Point,fill:string,stroke:string):void {
     ctx.save();ctx.beginPath();ctx.arc(x,y,5,0,Math.PI*2);
     ctx.fillStyle=fill;ctx.fill();ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke();ctx.restore();
   }
 
   private drawLineAlignment(ctx:CanvasRenderingContext2D,width:number,height:number,colour:string):void {
-    const line=this.store.lineAlignment(),guides=line?[line]:this.store.vertexAlignment();
+    const line=this.store.lineAlignment(),guides=line.length?line:this.store.vertexAlignment();
     if(!guides.length)return;
     ctx.save();ctx.globalAlpha=.55;ctx.strokeStyle=colour;ctx.lineWidth=1;ctx.setLineDash([5,5]);
     for(const guide of guides){
@@ -776,6 +817,7 @@ export class CadCanvas implements AfterViewInit, OnDestroy {
   }
 
   private paint(ctx: CanvasRenderingContext2D,s: Shape,selected: boolean,selectionColour: string): void {
+    if(s.type==='hole-row'){for(const mark of holeRowParts(s))this.paint(ctx,mark,selected,selectionColour);return;}
     if(s.type==='polyline'){this.paintPolyline(ctx,s,selected,selectionColour);return;}
     if (s.type==='polygon') {this.paintPolygon(ctx,s,selected,selectionColour);return;}
     const [l,t,r,b]=bounds(s.coords), [cx,cy]=center(s.coords);

@@ -158,6 +158,10 @@
           <input type="number" min="0" step="any" [value]="displayMillimetres(store.radius)" (input)="updateNumber('radius',$event)">
         </label>
         <p>Нажмите на угол прямоугольника или многоугольника. Повторный клик убирает скругление.</p>
+      } @else if (store.tool()==='holes') {
+         <h2>Отверстия</h2><p>{{store.holesContour()?'Контур выбран':'Выберите созданный инструментом «Контур» контур'}}</p>
+       } @else if (store.tool()==='knife') {
+        <h2>Нож</h2><p>Наведите на часть контура между направляющими и нажмите ЛКМ для обрезки.</p>
       } @else if (store.tool()==='contour') {
         <h2>Контур</h2>
         <label>Отступ, мм
@@ -176,7 +180,9 @@
         <h2>Связать контур</h2><p>Выберите границу базовой фигуры.</p>
       } @else if (store.tool()==='template') {
         <h2>Шаблон</h2><p>Нажмите на холст, чтобы разместить шаблон.</p>
-      } @else if (store.shape()?.template) {
+       } @else if (store.shape()?.hole_row; as row) {
+         <h2>Отверстия</h2><p>{{holeLabels[row.kind]}} · {{row.count}} шт. · Шаг {{displayMillimetres(row.spacing_mm/10)}} мм</p>
+       } @else if (store.shape()?.template) {
         <h2>{{layerLabel(store.shape()!)}}</h2>
       } @else {
         @if (store.shape(); as shape) {
@@ -261,6 +267,10 @@
           (click)="store.chooseTool('fillet')"><lc-icon name="fillet"/></button>
         <button class="rail-button" title="Контур" aria-label="Контур" [attr.aria-pressed]="store.tool()==='contour'"
           (click)="store.chooseTool('contour')"><lc-icon name="contour"/></button>
+        <button class="rail-button" title="Отверстия" aria-label="Отверстия" [attr.aria-pressed]="store.tool()==='holes'"
+          (click)="store.chooseTool('holes')"><lc-icon name="holes"/></button>
+        <button class="rail-button" title="Нож" aria-label="Нож" [attr.aria-pressed]="store.tool()==='knife'"
+          (click)="store.chooseTool('knife')"><lc-icon name="knife"/></button>
         <button class="rail-button" title="Размер" aria-label="Размер" [attr.aria-pressed]="store.tool()==='dimension'"
           (click)="store.chooseTool('dimension')"><lc-icon name="dimension"/></button>
         <button class="rail-button" title="Шаблоны" aria-label="Шаблоны" [attr.aria-pressed]="store.tool()==='template'"
@@ -284,7 +294,49 @@
         <span>Колесо — масштаб · Средняя кнопка — перемещение</span>
       </footer>
     </main>
-    <aside class="layers-panel" aria-label="Слои" [class.layers-collapsed]="layersCollapsed()">
+    @if (store.holesContour()) {
+      <aside class="holes-panel" aria-label="Параметры отверстий">
+        <header class="holes-heading">
+          <button type="button" class="holes-close icon-button" title="Завершить разметку и закрыть параметры" aria-label="Завершить разметку" (click)="store.finishHoles()"><lc-icon name="close"/></button>
+          <h2>Параметры</h2>
+        </header>
+        <div class="holes-fields">
+          <fieldset class="hole-type-picker">
+            <legend>Тип отверстий</legend>
+            <div class="hole-type-options">
+              @for (kind of holeKinds; track kind) {
+                <button type="button" class="hole-type" [attr.aria-pressed]="store.holeKind()===kind" (click)="store.holeKind.set(kind)">
+                  <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                    @switch(kind) {
+                      @case('round') { <circle cx="16" cy="16" r="7"/> }
+                      @case('french') { <path d="M7 25 25 7"/> }
+                      @case('diamond') { <path d="M27 8.67H12.34L5 23.33h14.66Z"/> }
+                    }
+                  </svg>
+                  <span>{{holeLabels[kind]}}</span>
+                </button>
+              }
+            </div>
+          </fieldset>
+          <label class="hole-number">Расстояние между центрами, мм
+            <input type="text" aria-label="Расстояние между центрами, мм" [value]="store.holeSpacing()" readonly aria-readonly="true">
+          </label>
+          <label class="hole-number">Количество
+            <input type="number" aria-label="Количество" min="1" [max]="maxHoleCount" step="1"
+              [value]="store.holeCount()" (input)="store.holeCount.set($any($event.target).value)">
+          </label>
+        </div>
+        <footer class="holes-actions">
+          <button type="button" class="primary" [disabled]="!store.holeParameters()" (click)="store.applyHoleRow()">Применить</button>
+          <button type="button" class="holes-cancel" (click)="store.cancelHoles()">Отменить</button>
+        </footer>
+      </aside>
+    }
+    <aside class="layers-panel" aria-label="Слои" [class.layers-collapsed]="layersCollapsed()" [class.layers-resizing]="layersResizeActive()" [style.width.px]="layersPanelWidth()">
+      <div class="layers-resize-handle" role="separator" aria-orientation="vertical" aria-label="Ширина панели слоёв" title="Потяни, чтобы изменить ширину слоёв. Двойной клик — базовая ширина"
+        tabindex="0" [attr.aria-valuemin]="layersMinWidth" [attr.aria-valuemax]="layersPanelMax()" [attr.aria-valuenow]="layersPanelWidth()"
+        (pointerdown)="startLayersResize($event)" (dblclick)="resetLayersWidth($event)" (lostpointercapture)="finishLayersResize($event)" (keydown)="layersResizeKey($event)"></div>
+      <div class="layers-content">
       <header class="layers-heading"><h2><button class="layers-toggle" type="button" [attr.aria-expanded]="!layersCollapsed()" aria-controls="layers-list"
         [title]="layersCollapsed()?'Развернуть слои':'Свернуть слои'" [attr.aria-label]="layersCollapsed()?'Развернуть слои':'Свернуть слои'" (click)="toggleLayersPanel()"><lc-icon name="layers"/>@if (!layersCollapsed()) {<span class="layers-title">Слои</span>}</button></h2><span>{{(store.document()?.objects?.length ?? 0)+1}}</span></header>
       @if (store.document(); as doc) {
@@ -318,6 +370,7 @@
         </div>
         @if (!doc.objects.length) { <p class="layers-empty">Слои фигур появятся при создании фигур.</p> }
       }
+      </div>
     </aside>
   </div>
   }

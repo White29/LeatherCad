@@ -3,6 +3,7 @@ import {polygonBounds, offsetPolygon, validPolygon} from './polygon';
 import {roundedPolygonLength, roundedPolygonDistance, roundedPolygonContains, offsetPolygonRadii, fitPolygonRadii} from './polygon-fillet';
 import {polylineLength, polylineBoundaryDistance, sameVertex, uniquePolylineVertices, validPolyline, closedPolylineVertices} from './polyline';
 import {strokeThicknessCm} from './units';
+import {holeRowParts} from './holes';
 
 export type Point = [number, number];
 export function bounds(coords: Bounds): Bounds {
@@ -129,6 +130,7 @@ export function strokePlacement(shape: Shape, requestedWidth: number): {inset: n
   return {inset: width / 2, width};
 }
 export function lengthCm(shape: Shape): number {
+  if(shape.type==='hole-row')return holeRowParts(shape).reduce((sum,s)=>sum+lengthCm(s),0);
   if (shape.type==='polygon') return roundedPolygonLength(shape.vertices_cm ?? [],shape.radii_cm??[]);
   if (shape.type==='polyline') return polylineLength(shape.vertices_cm ?? []);
   const [l,t,r,b] = bounds(shape.coords), w=r-l, h=b-t;
@@ -165,6 +167,7 @@ export function ellipseBoundaryDistance(x:number,y:number,rx:number,ry:number):n
   return rx*Math.hypot(u-u/(1+t),v-r2*v/(r2+t));
 }
 export function boundaryDistance(shape: Shape, point: Point): number {
+  if(shape.type==='hole-row')return holeRowParts(shape).reduce((nearest,s)=>Math.min(nearest,boundaryDistance(s,point)),Infinity);
   if (shape.type==='polygon') return roundedPolygonDistance(shape.vertices_cm ?? [],shape.radii_cm??[],point);
   if (shape.type==='polyline') return polylineBoundaryDistance(shape.vertices_cm ?? [],point);
   if (shape.type === 'line') {
@@ -195,6 +198,7 @@ export function boundaryDistance(shape: Shape, point: Point): number {
 /** Distance from the nominal contour or actual painted stroke (never from the filled interior).
  * The caller adds a screen-space tolerance, independent of zoom and saved geometry. */
 export function outlinePickDistance(shape:Shape,point:Point):number {
+  if(shape.type==='hole-row')return holeRowParts(shape).reduce((nearest,s)=>Math.min(nearest,outlinePickDistance(s,point)),Infinity);
   const nominal=boundaryDistance(shape,point);
   if(shape.template)return nominal;
   const width=strokeThicknessCm(shape.thickness);
@@ -216,19 +220,19 @@ export function hitOutlineIndex(shapes:readonly Shape[],point:Point,tolerance:nu
   let nearest=-1,distance=tolerance;
   shapes.forEach((shape,i)=>{
     if(i===exclude||shape.layer_hidden||shape.layer_locked||invalid.has(shape.shape_id??'')||
-       (closed&&(shape.type==='line'||shape.type==='polyline')))return;
+       (closed&&(shape.type==='line'||shape.type==='polyline'||shape.type==='hole-row')))return;
     const d=nominalOnly?boundaryDistance(shape,point):outlinePickDistance(shape,point);
     if(d<=distance){nearest=i;distance=d;}
   });
   return nearest;
 }
 export function offsetShape(source: Shape, offsetMm: number, outward: boolean, thickness: number): Shape {
-  if (source.type === 'line' || source.type==='polyline' || !Number.isFinite(offsetMm) || offsetMm <= 0 || offsetMm > 1000000 ||
+  if (source.type === 'line' || source.type==='polyline' || source.type==='hole-row' || !Number.isFinite(offsetMm) || offsetMm <= 0 || offsetMm > 1000000 ||
       !Number.isFinite(thickness) || thickness <= 0 || thickness > 100000) throw new Error('Некорректные параметры контура');
   const d=offsetMm/10*(outward ? 1 : -1);
   if (source.type==='polygon') {
     const points=source.vertices_cm??[],vertices_cm=offsetPolygon(points,d);
-    const result:Shape={type:'polygon',coords:polygonBounds(vertices_cm),vertices_cm,color:source.color,thickness,direction:'center',angle:source.angle};
+    const result:Shape={type:'polygon',coords:polygonBounds(vertices_cm),vertices_cm,color:source.color,thickness,direction:'center',angle:source.angle,is_contour:true};
     if(source.radii_cm?.some(r=>r>1e-8)){
       const radii=offsetPolygonRadii(points,source.radii_cm,d),fitted=fitPolygonRadii(vertices_cm,radii);
       if(radii.some((r,i)=>Math.abs(r-fitted[i])>1e-7))throw new Error('Скруглённый контур не помещается');
@@ -240,7 +244,7 @@ export function offsetShape(source: Shape, offsetMm: number, outward: boolean, t
   const w=r-l+2*d, h=b-t+2*d;
   const coords: Bounds=[l-d,t-d,r+d,b+d];
   if (w <= 1e-9 || h <= 1e-9 || coords.some(v=>Math.abs(v)>1000000)) throw new Error('Отступ слишком велик');
-  const result: Shape={type:source.type,coords,color:source.color,thickness,direction:'center',angle:source.angle};
+  const result: Shape={type:source.type,coords,color:source.color,thickness,direction:'center',angle:source.angle,is_contour:true};
   if (source.type === 'rectangle') {
     const radii=fitRadii(source.radii_cm ?? [],r-l,b-t).map(v=>v>0 ? Math.max(0,v+d) : 0);
     const fitted=fitRadii(radii,w,h);

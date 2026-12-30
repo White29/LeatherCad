@@ -53,20 +53,28 @@ export function closedPolylineVertices(points:readonly Vertex[]):Vertex[]|null {
   return validPolygon(vertices)?vertices:null;
 }
 
-/** A temporary perpendicular-distance snap to the most recent vertex.
- * Existing vertices and real guides retain priority; the unused axis can still align. */
+/** Snap to a shared node or the nearest virtual axes of any visible fixed vertices.
+ * Real guides retain priority; the unused axis can still align. */
 export function snapLineEndpoint(
   real:{point:Vertex;snappedX:boolean;snappedY:boolean},last:Vertex|null,
   vertices:readonly Vertex[],tolerance:number
-):{point:Vertex;alignment:Guide|null;vertex:boolean} {
-  const point=snapPolylineVertex(real.point,vertices,tolerance);
-  const vertex=vertices.some(v=>sameVertex(v,point));
-  if(!last||vertex)return {point,alignment:null,vertex};
-  const dx=Math.abs(point[0]-last[0]),dy=Math.abs(point[1]-last[1]);
-  const x=!real.snappedX&&dx<=tolerance,y=!real.snappedY&&dy<=tolerance;
-  if(!x&&!y)return {point,alignment:null,vertex:false};
-  // Pick exactly one virtual axis, so a gently diagonal gesture remains free
-  // and a second axis cannot collapse the segment to a zero-length vertex.
-  if(x&&(!y||dx<dy))return {point:[last[0],point[1]],alignment:{axis:'x',position_cm:last[0]},vertex:false};
-  return {point:[point[0],last[1]],alignment:{axis:'y',position_cm:last[1]},vertex:false};
+):{point:Vertex;alignment:Guide[];vertex:boolean} {
+  const eligible=vertices.filter(v=>(!real.snappedX||Math.abs(v[0]-real.point[0])<=1e-8)&&
+    (!real.snappedY||Math.abs(v[1]-real.point[1])<=1e-8));
+  const point=snapPolylineVertex(real.point,eligible,tolerance);
+  const vertex=eligible.some(v=>sameVertex(v,point));
+  if(!last||vertex)return {point,alignment:[],vertex};
+  let x=last[0],y=last[1],dx=Math.abs(point[0]-x),dy=Math.abs(point[1]-y);
+  for(const v of vertices){
+    const vx=Math.abs(point[0]-v[0]),vy=Math.abs(point[1]-v[1]);
+    if(vx<dx){dx=vx;x=v[0];}
+    if(vy<dy){dy=vy;y=v[1];}
+  }
+  const snapX=!real.snappedX&&dx<=tolerance,snapY=!real.snappedY&&dy<=tolerance;
+  const alignment:Guide[]=[];
+  if(snapX)alignment.push({axis:'x',position_cm:x});
+  if(snapY)alignment.push({axis:'y',position_cm:y});
+  // Each axis is independent: an intersection may be formed by different
+  // vertices, or by a genuine guide on one axis and a virtual line on the other.
+  return {point:[snapX?x:point[0],snapY?y:point[1]],alignment,vertex:false};
 }

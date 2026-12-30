@@ -1,6 +1,6 @@
 import type {EditorReactivity} from './reactivity';
 import {DEFAULT_STROKE_THICKNESS, DEFAULT_CONTOUR_THICKNESS} from '../core/units';
-import {Bounds, CadDocument, Guide, GuideLayer, GuideStyle, GUIDE_STYLES, guideAppearance, DEFAULT_SHAPE_COLOR, Shape, ShapeType, TemplateKind, newDocument, newShape, templateShape, positive, displayMillimetres} from '../core/document';
+import {Bounds, CadDocument, Guide, GuideLayer, GuideStyle, GUIDE_STYLES, guideAppearance, DEFAULT_SHAPE_COLOR, Shape, ShapeType, TemplateKind, newDocument, newShape, templateShape, positive, displayMillimetres, isContour, HoleKind, HoleRowSpec} from '../core/document';
 import {Point, bounds, center, corners, rectangleAsPolygon, removeShapeVertices, dependentContourIds, selectedVertexRadii, lineEnds, rotate, fitRadii, boundaryDistance, outlinePickDistance, hitOutlineIndex, offsetShape, updateContours} from '../core/geometry';
 import {CadProject, decodeProject, MAX_PROJECT_PAGES} from '../core/project-codec';
 import {marqueeLayerIds, toggleLayerSelection} from '../core/marquee';
@@ -10,9 +10,13 @@ import {validPolyline, polylineCenter, sameVertex, snapLineEndpoint, movePolylin
 import {snapPointToGuides, snapTranslationToGuides, duplicateGuideAt, moveGuideAt, snapDrawingPoint, ellipseDragBounds} from '../core/guides';
 import {normalizeLayers, geometryEditable, validLayerName, reorderLayers} from '../core/layers';
 import {hitGuideDimension} from '../core/dimensions';
+import {KnifeTrim,knifeTrim,knifeFragments} from '../core/knife';
 import {hitGuide} from '../core/guides';
+import {DEFAULT_HOLE_ROW,MAX_HOLE_COUNT} from '../core/holes';
+import {measureHolePath,holePathSpacing,uniformHolePlacements} from '../core/hole-layout';
+import {createContourHoleRow} from '../core/holes';
 
-export type Tool = 'cursor' | 'pan' | Exclude<ShapeType,'polygon'|'polyline'> | 'fillet' | 'contour' | 'template' | 'link' | 'dimension';
+export type Tool = 'cursor' | 'pan' | Exclude<ShapeType,'polygon'|'polyline'|'hole-row'> | 'fillet' | 'contour' | 'template' | 'link' | 'dimension' | 'knife' | 'holes';
 export type ShapeContextTarget={layerId:number;action:'convert'|'deleteVertices'|'detachContour';sourceId?:string;vertices:readonly number[];enabled:boolean;radiiMm:{order:number;radius:number}[]};
 type Gesture = {kind: 'draw' | 'move' | 'resize' | 'vertex'; start: Point; original: Shape; before: CadDocument; handle?: number; circleSnapSide?:number; moved?:boolean};
 
@@ -30,12 +34,31 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   private pageSessions:{document:CadDocument;history:CadDocument[]}[]=[];
   readonly tool=signal<Tool>('cursor');
   readonly selected=signal<number | null>(null);
+  private readonly holesLayer=signal<number|null>(null);
+  /** Only the row created by this open panel is provisional; other layers are never replaced. */
+  private holeSession:{id:string;beforeProject:string;dirtyBefore:boolean;savedSnapshot?:string}|null=null;
+  readonly holeKind=signal<HoleKind>(DEFAULT_HOLE_ROW.kind);
+  readonly holeCount=signal(String(DEFAULT_HOLE_ROW.count));
+  /** A temporary choice for the future hole-placement settings, never a drawing mutation. */
+  readonly holesContour=computed(()=>{
+    if(this.tool()!=='holes'||this.holesLayer()===null)return null;
+    const candidate=this.document()?.objects.find(s=>s.layer_id===this.holesLayer());
+    return candidate&&this.holesEligible(candidate)?candidate:null;
+  });
+  readonly holePath=computed(()=>{const shape=this.holesContour();return shape?measureHolePath(shape):null;});
+  readonly holeParameters=computed<null|HoleRowSpec>(()=>{
+    const path=this.holePath(),count=Number(this.holeCount());
+    if(!path||!Number.isInteger(count)||count<1||count>MAX_HOLE_COUNT)return null;
+    const spacing=holePathSpacing(path,count);
+    return spacing===null?null:{kind:this.holeKind(),spacing_mm:spacing,count};
+  });
+  readonly holeSpacing=computed(()=>{const p=this.holeParameters();return p?String(Number(p.spacing_mm.toFixed(3))):'';});
   private readonly vertexSelection=signal<ReadonlySet<number>>(new Set());
   readonly selectedVertices=this.vertexSelection.asReadonly();
   readonly marqueeSelection=signal<ReadonlySet<number>>(new Set());
   readonly linePreview=signal<{from:Point;to:Point}|null>(null);
   readonly lineSnapMarker=signal<Point|null>(null);
-  readonly lineAlignment=signal<Guide|null>(null);
+  readonly lineAlignment=signal<Guide[]>([]);
   readonly vertexAlignment=signal<Guide[]>([]);
   private lineChain: {layerId:number|null;last:Point}|null=null;
   private linePressed=false;
@@ -52,7 +75,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   readonly canLink = computed(() => {
     const shape = this.shape();
     return !!shape && geometryEditable(shape,this.document()?.objects ?? []) &&
-      shape.type !== 'line' && shape.type !== 'polyline' && shape.type !== 'polygon' && !shape.source_id && !shape.template && shape.direction === 'center';
+      shape.type !== 'line' && shape.type !== 'polyline' && shape.type !== 'polygon' && shape.type!=='hole-row' && !shape.source_id && !shape.template && shape.direction === 'center';
   });
   readonly invalid=signal<Set<string>>(new Set());
   readonly message=signal('');
@@ -88,11 +111,18 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     if(!active||!this.pageSessions.length)return null;
     return {pages:this.pageSessions.map((session,i)=>i===index?active:session.document),activePage:index};
   }
+  /** A successful save records the exact snapshot, even if an open hole session later changes. */
+  markSaved(snapshot:string):void {
+    if(this.holeSession)this.holeSession.savedSnapshot=snapshot;
+    this.dirty.set(JSON.stringify(this.project())!==snapshot);
+  }
   private rememberPage():void {
     const doc=this.document(),index=this.activePage();
     if(doc&&this.pageSessions[index])this.pageSessions[index]={document:doc,history:this.history};
   }
   private activatePage(index:number):void {
+    this.holeSession=null;
+    this.holesLayer.set(null);
     const session=this.pageSessions[index];
     this.activePageState.set(index);
     this.history=session.history;
@@ -163,6 +193,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     const selected=doc.objects[this.selected()??-1];
     if(!selected||!geometryEditable(selected,doc.objects))this.clearVertexSelection();
     this.invalid.set(updateContours(doc));
+    if(this.holesLayer()!==null&&!doc.objects.some(s=>s.layer_id===this.holesLayer()&&this.holesEligible(s)))this.holesLayer.set(null);
     this.documentState.set({...doc,objects:doc.objects.map(s=>({...s,coords:[...s.coords],radii_cm:s.radii_cm ? [...s.radii_cm] : undefined,vertices_cm:s.vertices_cm?.map(v=>[...v] as Point)}))});
   }
   private commit(before: CadDocument): void {
@@ -171,8 +202,12 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     if (this.history.length>300) this.history.shift();
     this.canUndo.set(true);
     this.dirty.set(true);
+    // Hiding or locking the target may close its panel; preserve the last applied row.
+    if(this.holeSession&&this.holesLayer()===null)this.finalizeHoleSession();
   }
   undo(): void {
+    if(this.holeSession&&this.holesLayer()!==null){this.cancelHoles();return;}
+    this.finalizeHoleSession();
     this.clearVertexSelection();
     this.finishLine();
     this.clearGuideSelection();
@@ -200,6 +235,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   }
   /** Cancel a live gesture, not a finished history entry; keep the chosen drawing tool. */
   cancelCurrentAction():void {
+    this.finalizeHoleSession();
     const before=this.gesture?.before??this.groupGesture?.before;
     this.gesture=null;this.groupGesture=null;
     this.finishLine();
@@ -210,7 +246,13 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     // Linking is a one-off command with a selected target, not a drawing tool.
     if(this.tool()==='link')this.tool.set('cursor');
   }
+  /** User Escape ends the gesture and selects the cursor; internal cancellation stays tool-neutral. */
+  escapeToCursor():void {
+    if(this.tool()==='holes'&&this.holesLayer()!==null){this.cancelHoles();return;}
+    this.cancelCurrentAction();this.chooseTool('cursor');
+  }
   chooseTool(tool: Tool): void {
+    this.finalizeHoleSession();
     this.finishLine();
     this.clearGuideSelection();
     this.clearMarqueeSelection();
@@ -240,6 +282,145 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     const doc=this.document();
     if(!doc||this.tool()!=='contour')return -1;
     return hitOutlineIndex(doc.objects,p,tolerance,this.invalid(),true,-1,false);
+  }
+  private holesEligible(shape:Shape):boolean {
+    return isContour(shape)&&!shape.layer_hidden&&!shape.layer_locked&&!this.invalid().has(shape.shape_id??'');
+  }
+  /** The same 8-screen-pixel stroke hit zone used by the contour tool, but only real contours. */
+  holesTarget(p:Point,tolerance:number):number {
+    const doc=this.document();
+    if(!doc||this.tool()!=='holes'||this.holesContour())return -1;
+    let index=-1,distance=tolerance;
+    doc.objects.forEach((shape,i)=>{
+      if(!this.holesEligible(shape))return;
+      const d=outlinePickDistance(shape,p);
+      if(d<=distance){index=i;distance=d;}
+    });
+    return index;
+  }
+  pickHolesContour(p:Point,tolerance:number):void {
+    const index=this.holesTarget(p,tolerance);
+    if(index>=0){this.finalizeHoleSession();this.holesLayer.set(this.document()!.objects[index].layer_id!);}
+  }
+  /** Ignore provisional rows in history snapshots of unrelated layer changes.
+   * This also eliminates history entries which changed only the draft itself. */
+  private stripHoleHistory(id:string,without:CadDocument):void {
+    const snapshots=this.history.map(d=>d.objects.some(s=>s.shape_id===id)?
+      {...d,objects:d.objects.filter(s=>s.shape_id!==id)}:d);
+    this.history=snapshots.filter((d,i)=>JSON.stringify(d)!==JSON.stringify(snapshots[i+1]??without));
+    this.canUndo.set(this.history.length>0);
+  }
+  /** Commit the last applied geometry once, on closing the panel or leaving its tool. */
+  private finalizeHoleSession():void {
+    const session=this.holeSession,doc=this.document();
+    this.holeSession=null;this.holesLayer.set(null);
+    if(!session||!doc)return;
+    const without={...doc,objects:doc.objects.filter(s=>s.shape_id!==session.id)};
+    this.stripHoleHistory(session.id,without);
+    if(without.objects.length!==doc.objects.length){
+      const dirty=this.dirty();
+      this.commit(structuredClone(without));
+      this.dirty.set(dirty); // A saved, unchanged row stays saved after finishing.
+    }
+  }
+  /** The header cross leaves the last applied row and returns to the cursor. */
+  finishHoles():void {this.chooseTool('cursor');}
+  /** Roll back only the row of this panel, including its layer and interim history. */
+  cancelHoles():void {
+    const session=this.holeSession,doc=this.document();
+    this.holeSession=null;this.holesLayer.set(null);
+    if(session&&doc){
+      const without={...doc,objects:doc.objects.filter(s=>s.shape_id!==session.id)};
+      this.stripHoleHistory(session.id,without);
+      this.publish(without);
+      const current=JSON.stringify(this.project());
+      this.dirty.set(session.savedSnapshot!==undefined?current!==session.savedSnapshot:
+        session.dirtyBefore||current!==session.beforeProject);
+    }
+    this.chooseTool('cursor');
+  }
+  /** First apply creates a provisional layer; repeated applies update its geometry in place. */
+  applyHoleRow():boolean {
+    const doc=this.document(),spec=this.holeParameters(),path=this.holePath();
+    if(!doc||!this.holesContour()||!spec||!path)return false;
+    const placements=uniformHolePlacements(path,spec.count);
+    const row=createContourHoleRow(spec.kind,spec.spacing_mm,placements);
+    this.finishColorEdit();
+    const index=this.holeSession?doc.objects.findIndex(s=>s.shape_id===this.holeSession!.id):-1;
+    if(index>=0){
+      const old=doc.objects[index];
+      if(old.layer_locked){this.message.set('Слой отверстий заблокирован');return false;}
+      // Preserve the exact layer identity, order, name and visibility; replace only its geometry.
+      doc.objects[index]={...old,...row,shape_id:old.shape_id};
+    }else{
+      const id=crypto.randomUUID();
+      this.holeSession={id,beforeProject:JSON.stringify(this.project()),dirtyBefore:this.dirty()};
+      doc.objects.push({...row,shape_id:id});
+    }
+    this.publish(doc);
+    this.canUndo.set(true);this.dirty.set(true);
+    this.message.set('');
+    return true;
+  }
+  /** Click and preview use identical eligibility and guide-cell trimming. */
+  knifeTarget(p:Point,tolerance:number):{index:number;trim:KnifeTrim}|null {
+    const target=this.resolveKnifeTarget(p,tolerance);
+    return target&&'trim' in target?target:null;
+  }
+  /** Includes linked targets for a non-destructive red hover warning. */
+  resolveKnifeTarget(p:Point,tolerance:number):{index:number;trim:KnifeTrim}|{index:number;blocked:'linked'}|null {
+    const doc=this.document();
+    if(!doc||this.tool()!=='knife')return null;
+    const guides=this.visibleGuides(),candidates:{index:number;distance:number;nominal:number}[]=[];
+    for(let i=0;i<doc.objects.length;i++){
+      const s=doc.objects[i];
+      if(s.type==='hole-row'||s.layer_hidden||this.invalid().has(s.shape_id??'')||(!s.source_id&&!this.canEdit(s)))continue;
+      const d=outlinePickDistance(s,p);
+      if(d<=tolerance)candidates.push({index:i,distance:d,nominal:boundaryDistance(s,p)});
+      // Never pick a closed figure from its interior: only the stroke hit zone counts.
+    }
+    // Resolve the nearest physical outline before rejecting a linked contour,
+    // otherwise a click on a thin nearby offset could accidentally cut its base.
+    candidates.sort((a,b)=>a.distance===b.distance?(a.nominal===b.nominal?b.index-a.index:a.nominal-b.nominal):a.distance-b.distance);
+    for(const {index} of candidates){
+      const shape=doc.objects[index];
+      if(shape.source_id)return {index,blocked:'linked'};
+      const trim=knifeTrim(shape,guides,p);
+      if(!trim)continue;
+      // Fixed-size reference templates may be deleted but never partially edited.
+      if(shape.template&&!trim.whole)continue;
+      // Do not turn a temporarily invalid dependent offset into stale visible geometry.
+      if(!trim.whole&&Array.from(dependentContourIds(doc.objects,shape.shape_id)).some(id=>this.invalid().has(id)))continue;
+      if(!trim.whole&&!knifeFragments(shape,trim).length)continue;
+      return {index,trim};
+    }
+    return null;
+  }
+  private applyKnife(p:Point,tolerance:number):void {
+    const doc=this.document(),target=this.resolveKnifeTarget(p,tolerance);
+    if(!doc||!target)return;
+    if('blocked' in target){this.message.set('Сначала отвяжите контур от фигуры');return;}
+    const {index,trim}=target,shape=doc.objects[index],before=structuredClone(doc);
+    let objects:Shape[],detached=false;
+    if(trim.whole){
+      const descendants=dependentContourIds(doc.objects,shape.shape_id);
+      objects=doc.objects.filter((s,i)=>i!==index&&!descendants.has(s.shape_id??''));
+    }else{
+      const fragments=knifeFragments(shape,trim);
+      if(!fragments.length)return;
+      // Open paths cannot serve as closed offset parents. Preserve existing
+      // valid direct offsets as independent figures.
+      objects=doc.objects.flatMap((s,i)=>{
+        if(i===index)return fragments;
+        if(shape.shape_id&&s.source_id===shape.shape_id){
+          detached=true;
+          const next={...s,is_contour:true};delete next.source_id;delete next.offset_mm;delete next.offset_outward;return [next];
+        }
+        return [s];
+      });
+    }
+    this.setSelected(null);this.message.set(detached?'Связь контура снята при обрезке':'');
+    this.publish({...doc,objects});this.commit(before);
   }
   private setSelected(index:number|null):void {
     if(index===null||this.selected()!==index)this.clearVertexSelection();
@@ -290,11 +471,12 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     const candidate:Point=clamp ? [Math.max(0,Math.min(doc.width_cm,p[0])),Math.max(0,Math.min(doc.height_cm,p[1]))] : p;
     const guides=this.visibleGuides().filter(g=>g.position_cm>=0&&g.position_cm<=(g.axis==='x'?doc.width_cm:doc.height_cm));
     const s=snapPointToGuides(candidate,guides,guideTolerance);
-    const chain=this.lineChain, vertices=chain?.layerId==null ? (chain?[chain.last]:[]) :
-      doc.objects.find(shape=>shape.layer_id===chain.layerId)?.vertices_cm??[];
+    const chain=this.lineChain,vertices=doc.objects.filter(s=>!s.layer_hidden&&!this.invalid().has(s.shape_id??''))
+      .flatMap(s=>this.shapeVertices(s)).filter(v=>this.inside(v));
+    if(chain)vertices.push(chain.last);
     const result=snapLineEndpoint(s,chain?.last??null,vertices,tolerance);
     this.lineAlignment.set(result.alignment);
-    this.lineSnapMarker.set(s.snappedX||s.snappedY||result.vertex||result.alignment?result.point:null);
+    this.lineSnapMarker.set(s.snappedX||s.snappedY||result.vertex||result.alignment.length?result.point:null);
     return result.point;
   }
   hoverLine(p:Point,tolerance:number,guideTolerance=tolerance): void {
@@ -311,7 +493,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   }
   leaveLine(): void {
     if(this.linePressed)return;
-    this.lineSnapMarker.set(null);this.linePreview.set(null);this.lineAlignment.set(null);this.vertexAlignment.set([]);
+    this.lineSnapMarker.set(null);this.linePreview.set(null);this.lineAlignment.set([]);this.vertexAlignment.set([]);
   }
   private startLine(p:Point,tolerance:number,guideTolerance=tolerance): void {
     const doc=this.document();
@@ -356,10 +538,10 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
       this.setSelected(index);this.publish(doc);
     }
     chain.last=point;this.commit(before);
-    this.lineAlignment.set(null);this.linePreview.set({from:point,to:point});
+    this.lineAlignment.set([]);this.linePreview.set({from:point,to:point});
   }
   cancelLinePointer(): void {
-    this.linePressed=false;this.linePreview.set(null);this.lineSnapMarker.set(null);this.lineAlignment.set(null);this.vertexAlignment.set([]);
+    this.linePressed=false;this.linePreview.set(null);this.lineSnapMarker.set(null);this.lineAlignment.set([]);this.vertexAlignment.set([]);
   }
   finishLine(): void {
     this.lineChain=null;this.cancelLinePointer();
@@ -368,11 +550,13 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   pointerDown(p: Point, tolerance: number, guideTolerance=tolerance,additiveVertex=false): boolean | void {
     const tool=this.tool();
     if(tool==='dimension'){this.pickDimensionGuide(p,tolerance);return;}
+    if(tool==='holes'){this.pickHolesContour(p,tolerance);return;}
     this.clearGuideSelection();
     this.finishColorEdit();
     const doc=this.document();
     if (!doc) return;
     if (tool==='pan') return;
+    if(tool==='knife'){this.applyKnife(p,tolerance);return;}
     if (tool==='line') {this.startLine(p,tolerance,guideTolerance);return;}
     const hit=this.hit(p,tolerance);
     if (tool==='fillet') {
@@ -528,6 +712,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   /** Detach only the parent link, leaving the current geometry, layer and child links intact. */
   private detachContour(doc:CadDocument,index:number,shape:Shape):void {
     const before=structuredClone(doc),detached={...shape};
+    detached.is_contour=true;
     delete detached.source_id;
     delete detached.offset_mm;
     delete detached.offset_outward;
@@ -716,7 +901,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     const doc=this.document(), index=this.selected();
     if (!doc || index===null) {Object.assign(this.style,change); return;}
     const s=doc.objects[index];
-    if (!s || s.template || s.layer_hidden || s.layer_locked) return;
+    if (!s || s.template || s.type==='hole-row' || s.layer_hidden || s.layer_locked) return;
     if (('coords' in change || 'angle' in change || 'radii_cm' in change || 'offset_mm' in change ||
       'offset_outward' in change) && !this.canEdit(s)) return;
     const before=structuredClone(doc);
@@ -740,7 +925,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
       return;
     }
     const shape=doc.objects[index];
-    if(!shape||shape.template||shape.layer_hidden||shape.layer_locked||shape.thickness===value)return;
+    if(!shape||shape.template||shape.type==='hole-row'||shape.layer_hidden||shape.layer_locked||shape.thickness===value)return;
     if(this.colorBefore||this.guideEditBefore)this.finishColorEdit();
     this.thicknessBefore??=structuredClone(doc);
     shape.thickness=value;
@@ -757,7 +942,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     if(this.guideLayerSelected()){this.setGuideLayerColor(color);return;}
     const doc=this.document(), index=this.selected();
     const shape=index===null ? null : doc?.objects[index];
-    if (!doc || !shape || shape.template || shape.layer_hidden || shape.layer_locked ||
+    if (!doc || !shape || shape.template || shape.type==='hole-row' || shape.layer_hidden || shape.layer_locked ||
         !/^#[0-9a-f]{6}$/i.test(color) || shape.color.toLowerCase()===color.toLowerCase()) return;
     this.colorBefore ??= structuredClone(doc);
     shape.color=color.toLowerCase();
@@ -773,7 +958,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   }
   setSize(width: number,height: number): void {
     const shape=this.shape();
-    if (!shape || shape.template || shape.source_id || (shape.type==='polygon'||shape.type==='polyline') || !positive(width) || !positive(height)) return;
+    if (!shape || shape.template || shape.source_id || (shape.type==='polygon'||shape.type==='polyline'||shape.type==='hole-row') || !positive(width) || !positive(height)) return;
     const [cx,cy]=center(shape.coords);
     this.edit({coords:[cx-width/2,cy-height/2,cx+width/2,cy+height/2],
       radii_cm:shape.type==='rectangle' ? fitRadii(shape.radii_cm ?? [],width,height) : undefined});
@@ -1074,7 +1259,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
         throw new Error('Радиусы углов не совпадают');
       }
       const before=structuredClone(doc);
-      a.source_id=this.identify(b); this.identify(a);
+      a.source_id=this.identify(b); this.identify(a); a.is_contour=true;
       a.offset_mm=Math.abs(d)*10; a.offset_outward=d>0; a.direction='center';
       this.tool.set('cursor'); this.setSelected(target); this.linkTarget=null;
       this.publish(doc); this.commit(before); this.message.set('');

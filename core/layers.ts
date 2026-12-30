@@ -29,7 +29,7 @@ export function layerLabel(shape: Shape): string {
   if (shape.template) return TEMPLATES[shape.template].label;
   if (shape.source_id) return 'Контур';
   if (isEllipse(shape)) return 'Эллипс';
-  return {rectangle:'Прямоугольник',circle:'Круг',line:'Отрезок',polygon:'Многоугольник',polyline:'Ломаная'}[shape.type];
+  return {rectangle:'Прямоугольник',circle:'Круг',line:'Отрезок',polygon:'Многоугольник',polyline:'Ломаная','hole-row':'Отверстия'}[shape.type];
 }
 
 export function validLayerName(name: string): boolean {

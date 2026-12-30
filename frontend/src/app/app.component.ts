@@ -1,10 +1,13 @@
 import {Component, ElementRef, HostListener, ViewChild, computed, effect, inject, signal} from '@angular/core';
 import {CadCanvas} from './cad-canvas';
+import {LAYERS_COLLAPSED_WIDTH,LAYERS_MIN_EXPANDED_WIDTH,layersPanelMaxWidth,expandedLayersPanelWidth,resizedLayersPanelWidth} from './layers-panel';
 import {isUndoShortcut} from './shortcuts';
 import {EditorStore} from './editor-store';
 import {EditorIcon} from './editor-icon';
 import {Direction, GuideStyle, Shape, TemplateKind, TEMPLATES, templateDimensionsMm, millimetresToCentimetres, displayMillimetres, positive, isEllipse, newDocument} from '../../../core/document';
 import {bounds, lengthCm} from '../../../core/geometry';
+import {HOLE_KINDS} from '../../../core/document';
+import {HOLE_LABELS,MAX_HOLE_COUNT} from '../../../core/holes';
 import {strokeThicknessFromMm, displayStrokeThicknessMm} from '../../../core/units';
 import {RecentProject} from './desktop-bridge';
 import {decodeProject, encodeProject} from '../../../core/project-codec';
@@ -43,6 +46,9 @@ export class AppComponent {
 
   readonly store=inject(EditorStore);
   readonly layerLabel=layerLabel;
+  readonly holeKinds=HOLE_KINDS;
+  readonly holeLabels=HOLE_LABELS;
+  readonly maxHoleCount=MAX_HOLE_COUNT;
   readonly draggedLayer=signal<number | null>(null);
   readonly layerDrop=signal<{id:number; after:boolean} | null>(null);
   private layerPointer: {id:number; pointerId:number; x:number; y:number; row:HTMLElement} | null=null;
@@ -67,6 +73,13 @@ export class AppComponent {
   }
   readonly closingSave=signal(false);
   readonly layersCollapsed=signal(false);
+  readonly layersResizeActive=signal(false);
+  private readonly layersPreferredWidth=signal<number|null>(null);
+  private readonly layersViewportWidth=signal(window.innerWidth);
+  readonly layersMinWidth=LAYERS_COLLAPSED_WIDTH;
+  readonly layersPanelMax=computed(()=>layersPanelMaxWidth(this.layersViewportWidth()));
+  readonly layersPanelWidth=computed(()=>this.layersCollapsed()?LAYERS_COLLAPSED_WIDTH:expandedLayersPanelWidth(this.layersPreferredWidth(),this.layersViewportWidth()));
+  private layersResize:{pointerId:number;startX:number;startWidth:number;preferred:number|null;collapsed:boolean;handle:HTMLElement}|null=null;
   readonly renamingLayer=signal<number | null>(null);
   layerNameDraft='';
   dialogWidth=DEFAULT_SHEET_WIDTH_CM;
@@ -195,9 +208,9 @@ export class AppComponent {
       if(this.dialog()){this.dialog.set(null);return;}
       if(this.renamingLayer()!==null){this.finishLayerRename(true);return;}
       if(this.home()){this.settingsOpen.set(false);return;}
-      this.endLayerDrag();
+      this.endLayerDrag();this.endLayersResize();
       if(this.canvas?.closeContextMenu())return;
-      if(this.canvas)this.canvas.cancelInteraction();else this.store.cancelCurrentAction();
+      if(this.canvas)this.canvas.cancelInteraction(true);else this.store.escapeToCursor();
       return;
     }
     if (this.home()) {
@@ -347,7 +360,7 @@ export class AppComponent {
         const result=await window.leatherCadDesktop.save(text,saveAs);
         if (!result) return;
         this.store.filename.set(result.name);
-        if (JSON.stringify(this.store.project())===snapshot) this.store.dirty.set(false);
+        this.store.markSaved(snapshot);
         await this.loadRecents();
       } catch (error) {
         console.error('Не удалось сохранить проект',error);
@@ -360,11 +373,11 @@ export class AppComponent {
     const link=document.createElement('a');
     link.href=url; link.download=this.store.filename(); link.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
-    this.store.dirty.set(false);
+    this.store.markSaved(snapshot);
   }
   private preparePageSwitch():void {
     this.sheetMenu.set(null);
-    this.finishLayerRename();this.endLayerDrag();
+    this.finishLayerRename();this.endLayerDrag();this.endLayersResize();
     this.thicknessInputValue.set(null);
     this.canvas?.cancelInteraction();
   }
@@ -412,9 +425,60 @@ export class AppComponent {
       else requestAnimationFrame(()=>document.querySelector('.sheet-tab[aria-pressed=true]')?.scrollIntoView({block:'nearest',inline:'nearest'}));
     }
   }
+  @HostListener('window:resize')
+  updateLayersViewport():void {this.layersViewportWidth.set(window.innerWidth);}
   toggleLayersPanel():void {
+    this.endLayersResize();
     if(!this.layersCollapsed()){this.finishLayerRename();this.endLayerDrag();}
     this.layersCollapsed.set(!this.layersCollapsed());
+  }
+  resetLayersWidth(event?:MouseEvent|KeyboardEvent):void {
+    if(event instanceof MouseEvent&&event.button!==0)return;
+    event?.preventDefault();event?.stopPropagation();
+    this.endLayersResize();
+    this.layersPreferredWidth.set(null);
+    this.layersCollapsed.set(false);
+  }
+  startLayersResize(event:PointerEvent):void {
+    if(event.button!==0||this.layersResize)return;
+    event.preventDefault();event.stopPropagation();
+    this.finishLayerRename();this.endLayerDrag();
+    const handle=event.currentTarget as HTMLElement;
+    this.layersResize={pointerId:event.pointerId,startX:event.clientX,startWidth:this.layersPanelWidth(),
+      preferred:this.layersPreferredWidth(),collapsed:this.layersCollapsed(),handle};
+    handle.setPointerCapture(event.pointerId);this.layersResizeActive.set(true);
+  }
+  moveLayersResize(event:PointerEvent):void {
+    const drag=this.layersResize;
+    if(!drag||drag.pointerId!==event.pointerId)return;
+    const width=resizedLayersPanelWidth(drag.startWidth+drag.startX-event.clientX,this.layersViewportWidth());
+    this.layersCollapsed.set(width===LAYERS_COLLAPSED_WIDTH);
+    this.layersPreferredWidth.set(width===LAYERS_COLLAPSED_WIDTH?drag.preferred:width);
+  }
+  finishLayersResize(event:PointerEvent):void {
+    const drag=this.layersResize;
+    if(!drag||drag.pointerId!==event.pointerId)return;
+    if(event.type==='pointerup')this.moveLayersResize(event);
+    else if(event.type==='pointercancel'){
+      this.layersPreferredWidth.set(drag.preferred);this.layersCollapsed.set(drag.collapsed);
+    }
+    this.endLayersResize();
+  }
+  private endLayersResize():void {
+    const drag=this.layersResize;this.layersResize=null;this.layersResizeActive.set(false);
+    if(drag?.handle.hasPointerCapture(drag.pointerId))drag.handle.releasePointerCapture(drag.pointerId);
+  }
+  layersResizeKey(event:KeyboardEvent):void {
+    if(event.key==='Enter'){this.resetLayersWidth(event);return;}
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+    event.preventDefault();event.stopPropagation();this.finishLayerRename();this.endLayerDrag();this.endLayersResize();
+    const current=this.layersPanelWidth(),left=event.key==='ArrowLeft';
+    const width=event.key==='Home'?LAYERS_COLLAPSED_WIDTH:event.key==='End'?this.layersPanelMax():
+      left?(current===LAYERS_COLLAPSED_WIDTH?LAYERS_MIN_EXPANDED_WIDTH:current+16):
+      current<=LAYERS_MIN_EXPANDED_WIDTH?LAYERS_COLLAPSED_WIDTH:current-16;
+    const next=resizedLayersPanelWidth(width,this.layersViewportWidth());
+    this.layersCollapsed.set(next===LAYERS_COLLAPSED_WIDTH);
+    if(next!==LAYERS_COLLAPSED_WIDTH)this.layersPreferredWidth.set(next);
   }
   startLayerDrag(event: PointerEvent,id: number | undefined): void {
     if (event.button!==0 || id===undefined || this.layerPointer ||
@@ -430,6 +494,7 @@ export class AppComponent {
   }
   @HostListener('document:pointermove',['$event'])
   moveLayerDrag(event: PointerEvent): void {
+    if(this.layersResize?.pointerId===event.pointerId){this.moveLayersResize(event);return;}
     const drag=this.layerPointer;
     if (!drag || drag.pointerId!==event.pointerId) return;
     if (this.draggedLayer()===null) {
@@ -443,6 +508,7 @@ export class AppComponent {
   }
   @HostListener('document:pointerup',['$event'])
   finishLayerDrag(event: PointerEvent): void {
+    if(this.layersResize?.pointerId===event.pointerId){this.finishLayersResize(event);return;}
     const drag=this.layerPointer;
     if (!drag || drag.pointerId!==event.pointerId) return;
     if (this.draggedLayer()!==null) {
@@ -455,6 +521,7 @@ export class AppComponent {
   }
   @HostListener('document:pointercancel',['$event'])
   cancelLayerDrag(event: PointerEvent): void {
+    if(this.layersResize?.pointerId===event.pointerId){this.finishLayersResize(event);return;}
     if (this.layerPointer?.pointerId===event.pointerId) this.endLayerDrag();
   }
   endLayerDrag(): void {

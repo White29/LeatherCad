@@ -377,3 +377,283 @@ test('dimension hover and click use the same nearest eligible guide without sele
   store.toggleGuideLayer('hidden');assert.equal(store.dimensionTarget([2,9],.1),null);
   store.toggleGuideLayer('hidden');store.chooseTool('cursor');assert.equal(store.dimensionTarget([2,9],.1),null);
 });
+
+test('knife hover and click remove only the chosen guide cell, preserve paths and undo atomically',()=>{
+  const store=headless();store.create(30,20);rect(store,[2,2],[12,10]);
+  store.setGuide(null,{axis:'x',position_cm:5});store.setGuide(null,{axis:'x',position_cm:9});
+  store.chooseTool('knife');store.dirty.set(false);
+  const target=store.knifeTarget([7,2],.1);
+  assert.ok(target);assert.deepEqual(target.trim.removed,[[[5,2],[9,2]]]);
+  assert.deepEqual(store.knifeTarget([7,10],.1).trim.removed,[[[9,10],[5,10]]]);
+  assert.equal(store.document().objects.length,1);assert.equal(store.dirty(),false);
+  store.pointerDown([7,2],.1);
+  const shapes=store.document().objects;
+  assert.equal(shapes.length,1);assert.equal(shapes[0].type,'polyline');
+  assert.deepEqual(shapes[0].vertices_cm,[[9,2],[12,2],[12,10],[2,10],[2,2],[5,2]]);
+  assert.equal(store.document().guides.length,2);assert.equal(store.tool(),'knife');
+  assert.equal(encodeDocument(store.document()).includes('"polyline"'),true);
+  store.undo();assert.equal(store.document().objects.length,1);assert.equal(store.document().objects[0].type,'rectangle');
+  store.chooseTool('knife');store.toggleGuideLayer('hidden');
+  store.pointerDown([7,2],.1);assert.equal(store.document().objects.length,0);
+  store.undo();assert.equal(store.document().objects.length,1);
+});
+test('knife respects hidden/locked shapes and preserves independent offsets during partial trim',()=>{
+  const store=headless();store.create(30,20);rect(store,[2,2],[12,10]);
+  store.toggleLayer(0,'layer_locked');store.chooseTool('knife');
+  assert.equal(store.knifeTarget([7,2],.1),null);
+  store.pointerDown([7,2],.1);assert.equal(store.document().objects.length,1);
+  store.toggleLayer(0,'layer_locked');store.toggleLayer(0,'layer_hidden');
+  assert.equal(store.knifeTarget([7,2],.1),null);
+  store.toggleLayer(0,'layer_hidden');store.chooseTool('contour');store.pointerDown([7,2],.1);
+  const child=store.document().objects[1];assert.ok(child.source_id);
+  store.setGuide(null,{axis:'x',position_cm:7});store.chooseTool('knife');store.pointerDown([3,2],.05);
+  assert.equal(store.document().objects[0].type,'polyline');assert.equal(store.document().objects[1].shape_id,child.shape_id);
+  assert.equal(store.document().objects[1].source_id,undefined);
+  assert.ok(encodeDocument(store.document()));
+  store.undo();assert.ok(store.document().objects[1].source_id);
+});
+
+test('user Escape switches every editor tool to cursor without deleting confirmed geometry',()=>{
+  const store=headless();store.create(30,20);
+  rect(store,[1,1],[4,4]);
+  store.chooseTool('rectangle');store.pointerDown([8,8],.05);store.pointerMove([9,9],.05);
+  store.escapeToCursor();assert.equal(store.tool(),'cursor');assert.equal(store.document().objects.length,1);
+  for(const tool of ['knife','dimension','contour','fillet','line','pan','template','circle']){
+    store.chooseTool(tool);store.escapeToCursor();assert.equal(store.tool(),'cursor');assert.equal(store.document().objects.length,1);
+  }
+});
+
+test('knife cannot target or trim a linked contour, including a nearby base, until manual detachment',()=>{
+  const store=headless();store.create(30,20);rect(store,[2,2],[12,10]);
+  store.chooseTool('contour');store.offset=.2;store.pointerDown([7,2],.1);
+  let child=store.document().objects[1];assert.ok(child.source_id);
+  const point=[4,child.coords[1]];
+  store.chooseTool('knife');store.dirty.set(false);
+  let before=encodeDocument(store.document());
+  assert.equal(store.knifeTarget(point,.15),null);
+  assert.deepEqual(store.resolveKnifeTarget(point,.15),{index:1,blocked:'linked'});
+  store.pointerDown(point,.15);assert.equal(encodeDocument(store.document()),before);assert.equal(store.dirty(),false);
+  store.setGuide(null,{axis:'x',position_cm:7});store.chooseTool('knife');store.dirty.set(false);
+  before=encodeDocument(store.document());
+  assert.equal(store.knifeTarget(point,.15),null);
+  assert.deepEqual(store.resolveKnifeTarget(point,.15),{index:1,blocked:'linked'});
+  store.pointerDown(point,.15);assert.equal(encodeDocument(store.document()),before);assert.equal(store.dirty(),false);
+  store.chooseTool('cursor');
+  const menu=store.shapeContextTarget(point,.005);
+  assert.equal(menu?.action,'detachContour');store.applyShapeContext(menu);
+  child=store.document().objects[1];assert.equal(child.source_id,undefined);
+  store.chooseTool('knife');
+  assert.equal(store.knifeTarget(point,.15)?.index,1);
+  store.pointerDown(point,.15);
+  assert.equal(store.document().objects[0].type,'rectangle');assert.equal(store.document().objects[1].type,'polyline');
+  store.undo();assert.equal(store.document().objects[1].type,'rectangle');assert.equal(store.document().objects[1].source_id,undefined);
+  store.undo();assert.ok(store.document().objects[1].source_id);
+});
+
+test('knife hover and click use only the painted contour plus 8 screen pixels, never the interior',()=>{
+  const store=headless();store.create(30,20);rect(store,[2,2],[12,10]);
+  store.setGuide(null,{axis:'x',position_cm:5});store.setGuide(null,{axis:'x',position_cm:9});store.chooseTool('knife');
+  store.dirty.set(false);
+  const before=encodeDocument(store.document());
+  for(const scale of [20,60,150]){
+    const tol=8/scale;
+    assert.equal(store.resolveKnifeTarget([7,6],tol),null);
+    assert.ok(store.knifeTarget([7,2-7/scale],tol));
+    assert.equal(store.knifeTarget([7,2-9/scale],tol),null);
+    // The inside stroke is 0.4 mm, then the same screen-space margin.
+    assert.ok(store.knifeTarget([7,2+.04+7/scale],tol));
+    assert.equal(store.knifeTarget([7,2+.04+9/scale],tol),null);
+    store.pointerDown([7,6],tol);
+    assert.equal(encodeDocument(store.document()),before);assert.equal(store.dirty(),false);
+  }
+  store.toggleGuideLayer('hidden');store.chooseTool('knife');
+  assert.equal(store.knifeTarget([7,6],.1),null);
+  assert.equal(store.knifeTarget([7,2],.1).trim.whole,true);
+  store.chooseTool('contour');store.offset=10;store.pointerDown([7,2],.1);
+  store.chooseTool('knife');
+  const child=store.document().objects[1];
+  assert.ok(child.source_id);
+  assert.equal(store.resolveKnifeTarget([7,6],.1),null);
+  assert.deepEqual(store.resolveKnifeTarget([7,child.coords[1]],.1),{index:1,blocked:'linked'});
+});
+
+test('line construction snaps to earlier vertices, and all visible figure vertices including locked references',()=>{
+  const s=headless();s.create(30,20);rect(s,[20,10],[24,14]);
+  s.chooseTool('line');s.hoverLine([20.05,10.05],.2);
+  assert.deepEqual(s.lineSnapMarker(),[20,10]);
+  s.toggleLayer(0,'layer_hidden');s.hoverLine([20.05,10.05],.2);
+  assert.equal(s.lineSnapMarker(),null);
+  s.toggleLayer(0,'layer_hidden');s.toggleLayer(0,'layer_locked');
+  s.chooseTool('line');s.hoverLine([20.05,10.05],.2);
+  assert.deepEqual(s.lineSnapMarker(),[20,10]);
+  const reference=structuredClone(s.document().objects[0]);
+  s.pointerDown([2,3],.2);s.finishLineSegment([8,3],.2);
+  s.pointerDown([8,8],.2);s.finishLineSegment([8,8],.2);
+  s.hoverLine([2.1,11],.2);
+  assert.deepEqual(s.linePreview().to,[2,11]);assert.deepEqual(s.lineAlignment(),[{axis:'x',position_cm:2}]);
+  s.hoverLine([12,3.1],.2);assert.deepEqual(s.linePreview().to,[12,3]);
+  s.hoverLine([2.21,11],.2);assert.deepEqual(s.linePreview().to,[2.21,11]);
+  s.pointerDown([2.1,11],.2);s.finishLineSegment([2.1,11],.2);
+  s.hoverLine([2.05,3.05],.2);assert.deepEqual(s.lineSnapMarker(),[2,3]);
+  s.pointerDown([2.05,3.05],.2);s.finishLineSegment([2.05,3.05],.2);
+  assert.equal(s.document().objects[1].type,'polygon');
+  assert.deepEqual(s.document().objects[1].vertices_cm,[[2,3],[8,3],[8,8],[2,11]]);
+  assert.deepEqual(s.document().objects[0],reference);
+  s.chooseTool('line');s.pointerDown([20.05,10.05],.2);s.finishLineSegment([27,17],.2);
+  assert.deepEqual(s.document().objects[2].vertices_cm,[[20,10],[27,17]]);
+});
+
+test('line preview and final segment share both independent virtual axes, and Escape clears them',()=>{
+  const s=headless();s.create(30,20);s.chooseTool('line');
+  s.pointerDown([2,3],.2);s.finishLineSegment([8,3],.2);
+  s.pointerDown([8,8],.2);s.finishLineSegment([8,8],.2);
+  s.hoverLine([2.1,8.15],.2);
+  assert.deepEqual(s.linePreview().to,[2,8]);assert.deepEqual(s.lineSnapMarker(),[2,8]);
+  assert.deepEqual(s.lineAlignment(),[{axis:'x',position_cm:2},{axis:'y',position_cm:8}]);
+  s.hoverLine([2.21,8.15],.2);assert.deepEqual(s.lineAlignment(),[{axis:'y',position_cm:8}]);
+  s.hoverLine([2.1,8.15],.2);
+  s.pointerDown([2.1,8.15],.2);s.finishLineSegment([2.1,8.15],.2);
+  assert.deepEqual(s.document().objects[0].vertices_cm,[[2,3],[8,3],[8,8],[2,8]]);
+  assert.deepEqual(s.lineAlignment(),[]);
+  s.hoverLine([2.1,3.15],.2);s.escapeToCursor();
+  assert.deepEqual(s.lineAlignment(),[]);assert.equal(s.lineSnapMarker(),null);assert.equal(s.linePreview(),null);
+});
+
+test('holes tool targets only marked contours and opens a temporary selection without changing the document',()=>{
+  const {isContour}=require('../.contract-build/core/document.js');
+  const s=headless();s.create(30,20);rect(s,[2,2],[12,10]);
+  s.chooseTool('contour');s.pointerDown([7,2],.03);
+  const [base,contour]=s.document().objects;
+  assert.equal(isContour(base),false);assert.equal(contour.is_contour,true);
+  s.chooseTool('holes');s.dirty.set(false);
+  const before=encodeDocument(s.document());
+  assert.equal(s.holesTarget([7,2],.05),-1);
+  assert.equal(s.holesTarget([7,6],.05),-1);
+  assert.equal(s.holesTarget([7,2.3],.05),1);
+  assert.equal(s.holesTarget([7,2.36],.035),-1);
+  s.pointerDown([7,2],.05);assert.equal(s.holesContour(),null);
+  s.pointerDown([7,2.3],.05);assert.equal(s.holesContour().layer_id,contour.layer_id);
+  assert.equal(s.holesTarget([7,2.3],.05),-1);
+  s.finishHoles();assert.equal(s.holesContour(),null);assert.equal(s.tool(),'cursor');
+  assert.equal(s.dirty(),false);assert.equal(encodeDocument(s.document()),before);
+  s.chooseTool('holes');s.pointerDown([7,2.3],.05);s.escapeToCursor();
+  assert.equal(s.holesContour(),null);assert.equal(s.tool(),'cursor');
+  assert.equal(encodeDocument(s.document()),before);
+  s.chooseTool('holes');s.pointerDown([7,2.3],.05);s.addPage();
+  assert.equal(s.holesContour(),null);s.switchPage(0);
+  assert.equal(s.holesContour(),null);
+  s.undo();assert.equal(s.document().objects.length,1);
+});
+
+test('contour provenance persists after legacy import, detach, knife trimming, save and reload',()=>{
+  const {newShape,newDocument,isContour}=require('../.contract-build/core/document.js');
+  const {offsetShape}=require('../.contract-build/core/geometry.js');
+  const {decodeDocument}=require('../.contract-build/core/document-codec.js');
+  const base={...newShape('rectangle',[2,2,12,10]),shape_id:'a',layer_id:1};
+  const child={...offsetShape(base,3,false,base.thickness),source_id:'a',shape_id:'b',layer_id:2,offset_mm:3,offset_outward:false};
+  delete child.is_contour;
+  const doc=newDocument(30,20);doc.objects=[base,child];doc.guides=[{axis:'x',position_cm:7}];
+  const s=headless();s.open(JSON.stringify(doc),'legacy.lcad');
+  assert.equal(s.document().objects[1].is_contour,true);
+  s.chooseTool('holes');s.pointerDown([7,2.3],.02);assert.ok(s.holesContour());
+  s.chooseTool('cursor');s.applyShapeContext(s.shapeContextTarget([7,2.3],.02));
+  assert.equal(s.document().objects[1].source_id,undefined);
+  assert.equal(s.document().objects[1].is_contour,true);
+  s.chooseTool('knife');s.pointerDown([4,2.3],.02);
+  const contour=s.document().objects.find(isContour);
+  assert.ok(contour);assert.equal(contour.type,'polyline');
+  const reopened=headless();reopened.open(encodeDocument(s.document()),'cut.lcad');
+  assert.equal(reopened.document().objects.find(isContour).is_contour,true);
+  reopened.chooseTool('holes');assert.equal(reopened.holesTarget([10,2.3],.03),1);
+  reopened.pointerDown([10,2.3],.03);assert.ok(reopened.holesContour());
+  reopened.toggleLayer(1,'layer_locked');assert.equal(reopened.holesContour(),null);assert.equal(reopened.holesTarget([10,2.3],.03),-1);
+  reopened.toggleLayer(1,'layer_locked');reopened.toggleLayer(1,'layer_hidden');
+  assert.equal(reopened.holesTarget([10,2.3],.03),-1);
+  assert.throws(()=>decodeDocument(JSON.stringify({...doc,objects:[{...base,is_contour:'yes'}]})));
+});
+
+test('apply updates one hole row per panel, stays open, supports layer visibility and undo',()=>{
+  const {holeRowParts}=require('../.contract-build/core/holes.js');
+  const s=headless();s.create(30,20);rect(s,[2,2],[12,10]);
+  s.chooseTool('contour');s.pointerDown([7,2],.03);
+  s.chooseTool('holes');assert.equal(s.applyHoleRow(),false);
+  s.pointerDown([7,2.3],.03);assert.ok(s.holesContour());
+  s.holeCount.set('0');assert.equal(s.holeParameters(),null);assert.equal(s.applyHoleRow(),false);assert.equal(s.document().objects.length,2);
+  s.holeCount.set('4');s.holeKind.set('french');assert.equal(s.holeSpacing(),'84');
+  assert.equal(s.applyHoleRow(),true);assert.ok(s.holesContour());assert.equal(s.tool(),'holes');
+  assert.equal(s.document().objects.length,3);
+  const row=s.document().objects[2];assert.equal(row.type,'hole-row');assert.equal(row.source_id,undefined);
+  assert.equal(row.hole_row.kind,'french');assert.equal(row.hole_row.count,4);
+  assert.ok(Math.abs(row.hole_row.spacing_mm-84)<1e-8);assert.equal(row.hole_row.placements.length,4);
+  const {boundaryDistance}=require('../.contract-build/core/geometry.js');
+  for(const mark of holeRowParts(row)){
+    const c=[(mark.coords[0]+mark.coords[2])/2,(mark.coords[1]+mark.coords[3])/2];
+    assert.ok(boundaryDistance(s.document().objects[1],c)<1e-8);
+  }
+  assert.equal(holeRowParts(row).length,4);assert.equal(row.layer_id,3);
+  s.holeKind.set('diamond');s.holeCount.set('8');assert.equal(s.applyHoleRow(),true);assert.equal(s.document().objects.length,3);
+  const updated=s.document().objects[2];assert.equal(updated.layer_id,row.layer_id);assert.equal(updated.shape_id,row.shape_id);
+  assert.equal(updated.hole_row.kind,'diamond');assert.equal(updated.hole_row.count,8);
+  s.finishHoles();assert.equal(s.tool(),'cursor');assert.equal(s.holesContour(),null);
+  const saved=encodeDocument(s.document());const reopened=headless();reopened.open(saved,'row.lcad');
+  assert.deepEqual(reopened.document().objects[2].hole_row,updated.hole_row);
+  s.undo();assert.equal(s.document().objects.length,2);assert.equal(s.tool(),'cursor');
+  s.open(saved,'row.lcad');
+  reopened.selectLayer(2);reopened.toggleLayer(2,'layer_hidden');
+  assert.equal(reopened.document().objects[2].layer_hidden,true);
+  reopened.toggleLayer(2,'layer_hidden');reopened.toggleLayer(2,'layer_locked');
+  reopened.selectLayer(2);reopened.deleteSelected();assert.equal(reopened.document().objects.length,3);
+  reopened.toggleLayer(2,'layer_locked');reopened.selectLayer(2);reopened.deleteSelected();
+  assert.equal(reopened.document().objects.length,2);reopened.undo();assert.equal(reopened.document().objects.length,3);
+  s.chooseTool('holes');s.pointerDown([7,2.3],.03);s.holeCount.set('1001');
+  assert.equal(s.applyHoleRow(),false);assert.equal(s.document().objects.length,3);
+});
+
+test('cancel rolls back only the current hole layer, and finalized operations remain independent',()=>{
+  const s=headless();s.create(30,20);rect(s,[2,2],[12,10]);
+  s.chooseTool('contour');s.pointerDown([7,2],.03);
+  const source=encodeDocument(s.document());
+  s.open(source,'test.lcad');
+  const begin=()=>{s.chooseTool('holes');s.pointerDown([7,2.3],.03);assert.ok(s.holesContour());};
+  begin();s.applyHoleRow();const id=s.document().objects.at(-1).shape_id;
+  s.holeCount.set('12');s.holeKind.set('french');s.applyHoleRow();
+  assert.equal(s.document().objects.at(-1).shape_id,id);assert.equal(s.document().objects.length,3);
+  s.cancelHoles();assert.equal(s.document().objects.length,2);assert.equal(s.tool(),'cursor');
+  assert.equal(s.dirty(),false);assert.equal(s.canUndo(),false);
+  begin();s.applyHoleRow();s.finishHoles();assert.equal(s.document().objects.length,3);assert.equal(s.tool(),'cursor');
+  const stable=s.document().objects.at(-1).shape_id;
+  begin();s.holeCount.set('6');s.applyHoleRow();assert.equal(s.document().objects.length,4);assert.notEqual(s.document().objects.at(-1).shape_id,stable);
+  s.cancelHoles();assert.equal(s.document().objects.length,3);assert.equal(s.document().objects.at(-1).shape_id,stable);
+  s.undo();assert.equal(s.document().objects.length,2);assert.equal(s.canUndo(),false);
+});
+test('cancel preserves independent layer edits and removes draft-only undo history',()=>{
+  const s=headless();s.create(30,20);rect(s,[2,2],[12,10]);
+  s.chooseTool('contour');s.pointerDown([7,2],.03);
+  s.open(encodeDocument(s.document()),'test.lcad');
+  s.chooseTool('holes');s.pointerDown([7,2.3],.03);s.applyHoleRow();
+  const id=s.document().objects[2].layer_id;
+  s.renameLayer(id,'Draft mark');s.renameLayer(1,'Changed base');s.toggleLayer(1,'layer_hidden');
+  // Hiding the source ends that session, keeping the applied row.
+  assert.equal(s.holesContour(),null);assert.equal(s.document().objects.length,3);
+  s.undo();assert.equal(s.document().objects.length,2);assert.equal(s.document().objects[0].layer_name,'Changed base');
+  assert.equal(s.document().objects[1].layer_hidden,true);
+  s.undo();assert.equal(s.document().objects[1].layer_hidden,false);
+  s.undo();assert.equal(s.document().objects[0].layer_name,undefined);assert.equal(s.canUndo(),false);
+  s.chooseTool('holes');s.pointerDown([7,2.3],.03);s.applyHoleRow();
+  s.renameLayer(s.document().objects[2].layer_id,'Draft');s.renameLayer(1,'Keep this');s.holeCount.set('9');s.applyHoleRow();
+  s.cancelHoles();assert.equal(s.document().objects.length,2);assert.equal(s.document().objects[0].layer_name,'Keep this');
+  s.undo();assert.equal(s.document().objects.length,2);assert.equal(s.document().objects[0].layer_name,undefined);assert.equal(s.canUndo(),false);
+});
+test('saved provisional geometry keeps correct dirty status; Escape cancels and other page finalizes',()=>{
+  const s=headless();s.create(30,20);rect(s,[2,2],[12,10]);
+  s.chooseTool('contour');s.pointerDown([7,2],.03);s.open(encodeDocument(s.document()),'test.lcad');
+  const begin=()=>{s.chooseTool('holes');s.pointerDown([7,2.3],.03);s.applyHoleRow();};
+  begin();s.markSaved(JSON.stringify(s.project()));assert.equal(s.dirty(),false);
+  s.holeCount.set('13');s.applyHoleRow();s.cancelHoles();
+  assert.equal(s.document().objects.length,2);assert.equal(s.dirty(),true);
+  s.markSaved(JSON.stringify(s.project()));
+  begin();s.markSaved(JSON.stringify(s.project()));s.finishHoles();assert.equal(s.dirty(),false);assert.equal(s.document().objects.length,3);
+  begin();s.escapeToCursor();assert.equal(s.document().objects.length,3);assert.equal(s.dirty(),false);
+  begin();s.addPage();assert.equal(s.document().objects.length,0);s.switchPage(0);
+  assert.equal(s.document().objects.length,4);s.undo();assert.equal(s.document().objects.length,3);
+});

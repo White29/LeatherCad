@@ -2,6 +2,7 @@ import type {Bounds, Shape} from './document';
 import {Point, bounds, center, fitRadii, lineEnds, rotate} from './geometry';
 import {boundaryLimits} from './guides';
 import {roundedPolygonCorners} from './polygon-fillet';
+import {holeRowParts} from './holes';
 
 const EPS=1e-8,TAU=Math.PI*2;
 const inBox=(p:Point,box:Bounds)=>p[0]>=box[0]-EPS&&p[0]<=box[2]+EPS&&p[1]>=box[1]-EPS&&p[1]<=box[3]+EPS;
@@ -41,6 +42,7 @@ export function arcIntersectsMarquee(c:Point,rx:number,ry:number,rotation:number
 
 /** Compare the real nominal contour instead of accepting empty bounding-box corners. */
 export function shapeIntersectsMarquee(shape:Shape,box:Bounds):boolean {
+  if(shape.type==='hole-row')return holeRowParts(shape).some(s=>shapeIntersectsMarquee(s,box));
   const seg=(a:Point,b:Point)=>segmentIntersectsMarquee(a,b,box);
   if(shape.type==='line'){const [a,b]=lineEnds(shape);return seg(a,b);}
   if(shape.type==='polyline'){

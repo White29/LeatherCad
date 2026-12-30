@@ -63,21 +63,21 @@ test('virtual horizontal and vertical alignment releases outside its screen-scal
   const {snapLineEndpoint}=require('../.contract-build/core/polyline.js');
   const first=[2,3],snap=(point,x=false,y=false,vertices=[first],last=first)=>
     snapLineEndpoint({point,snappedX:x,snappedY:y},last,vertices,.2);
-  assert.deepEqual(snap([9,3.12]),{point:[9,3],alignment:{axis:'y',position_cm:3},vertex:false});
-  assert.deepEqual(snap([2.12,10]),{point:[2,10],alignment:{axis:'x',position_cm:2},vertex:false});
+  assert.deepEqual(snap([9,3.12]),{point:[9,3],alignment:[{axis:'y',position_cm:3}],vertex:false});
+  assert.deepEqual(snap([2.12,10]),{point:[2,10],alignment:[{axis:'x',position_cm:2}],vertex:false});
   assert.deepEqual(snap([-5,2.88]).point,[-5,3]);
   assert.deepEqual(snap([2.11,-5]).point,[2,-5]);
-  assert.deepEqual(snap([9,3.21]),{point:[9,3.21],alignment:null,vertex:false});
-  assert.deepEqual(snap([2.22,10]),{point:[2.22,10],alignment:null,vertex:false});
-  assert.equal(snap([9,3.1],false,true).alignment,null);
+  assert.deepEqual(snap([9,3.21]),{point:[9,3.21],alignment:[],vertex:false});
+  assert.deepEqual(snap([2.22,10]),{point:[2.22,10],alignment:[],vertex:false});
+  assert.deepEqual(snap([9,3.1],false,true).alignment,[]);
   assert.deepEqual(snap([7,3.12],true,false).point,[7,3]);
   assert.deepEqual(snap([2.12,8],false,true).point,[2,8]);
   assert.deepEqual(snap([9,3.12],true,true).point,[9,3.12]);
   // The actual shared node wins even if it is slightly off the virtual axis.
-  assert.deepEqual(snap([9,3.02],false,false,[first,[9,3.1]]),{point:[9,3.1],alignment:null,vertex:true});
-  assert.deepEqual(snap([2.1,3.1]),{point:first,alignment:null,vertex:true});
-  assert.deepEqual(snap([2.15,3.18]).point,[2,3.18]);
-  assert.equal(snap([9,3.12],false,false,[],null).alignment,null);
+  assert.deepEqual(snap([9,3.02],false,false,[first,[9,3.1]]),{point:[9,3.1],alignment:[],vertex:true});
+  assert.deepEqual(snap([2.1,3.1]),{point:first,alignment:[],vertex:true});
+  assert.deepEqual(snap([2.15,3.18]),{point:[2,3],alignment:[{axis:'x',position_cm:2},{axis:'y',position_cm:3}],vertex:false});
+  assert.deepEqual(snap([9,3.12],false,false,[],null).alignment,[]);
 });
 
 test('new closed polygons default inward, while open paths and saved outlines keep their direction',()=>{
@@ -90,4 +90,29 @@ test('new closed polygons default inward, while open paths and saved outlines ke
     assert.equal(decodeDocument(encodeDocument(doc)).objects[0].direction,direction);
   }
   assert.equal(offsetShape(base,2,true,2).direction,'center');
+});
+
+test('line snap considers every previous vertex and keeps real guide axes',()=>{
+  const {snapLineEndpoint}=require('../.contract-build/core/polyline.js');
+  const vertices=[[2,3],[8,3],[8,8]],last=vertices[2];
+  const snap=(point,snappedX=false,snappedY=false)=>snapLineEndpoint({point,snappedX,snappedY},last,vertices,.2);
+  assert.deepEqual(snap([2.1,12]),{point:[2,12],alignment:[{axis:'x',position_cm:2}],vertex:false});
+  assert.deepEqual(snap([12,3.1]),{point:[12,3],alignment:[{axis:'y',position_cm:3}],vertex:false});
+  assert.deepEqual(snap([2.21,12]),{point:[2.21,12],alignment:[],vertex:false});
+  assert.deepEqual(snap([2.08,3.06]),{point:[2,3],alignment:[],vertex:true});
+  assert.deepEqual(snap([2.08,3.06],true,false).point,[2.08,3]);
+  assert.deepEqual(snap([2.08,3.06],true,true).point,[2.08,3.06]);
+  const nearby=[[2,4],[2.12,8],[8,8]];
+  assert.deepEqual(snapLineEndpoint({point:[2.10,12],snappedX:false,snappedY:false},nearby[2],nearby,.2).point,[2.12,12]);
+});
+
+test('virtual line alignment snaps both axes independently and releases each outside tolerance',()=>{
+  const {snapLineEndpoint}=require('../.contract-build/core/polyline.js');
+  const vertices=[[2,3],[8,3],[8,8]],last=vertices[2],snap=(point,snappedX=false,snappedY=false)=>snapLineEndpoint({point,snappedX,snappedY},last,vertices,.2);
+  assert.deepEqual(snap([2.1,8.15]),{point:[2,8],alignment:[{axis:'x',position_cm:2},{axis:'y',position_cm:8}],vertex:false});
+  assert.deepEqual(snap([2.21,8.15]),{point:[2.21,8],alignment:[{axis:'y',position_cm:8}],vertex:false});
+  assert.deepEqual(snap([2.1,8.21]),{point:[2,8.21],alignment:[{axis:'x',position_cm:2}],vertex:false});
+  assert.deepEqual(snap([2.21,8.21]),{point:[2.21,8.21],alignment:[],vertex:false});
+  assert.deepEqual(snap([2.1,8.15],true,false),{point:[2.1,8],alignment:[{axis:'y',position_cm:8}],vertex:false});
+  assert.deepEqual(snap([2.1,8.15],false,true),{point:[2,8.15],alignment:[{axis:'x',position_cm:2}],vertex:false});
 });

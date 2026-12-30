@@ -1,9 +1,14 @@
 import {DEFAULT_STROKE_THICKNESS} from './units';
-export type ShapeType = 'rectangle' | 'circle' | 'line' | 'polygon' | 'polyline';
+export type ShapeType = 'rectangle' | 'circle' | 'line' | 'polygon' | 'polyline' | 'hole-row';
 export type Direction = 'inside' | 'outside' | 'center';
 export type TemplateKind = 'card' | 'passport' | 'banknote';
 export type Bounds = [number, number, number, number];
 export type Vertex = [number, number];
+export const HOLE_KINDS=['round','french','diamond'] as const;
+export type HoleKind=typeof HOLE_KINDS[number];
+/** A single layer owns a complete row, not one layer per individual mark. */
+export interface HolePlacement {position_cm:Vertex; angle:number;}
+export interface HoleRowSpec {kind:HoleKind; spacing_mm:number; count:number; placements?:HolePlacement[];}
 export interface Shape {
   layer_id?: number;
   layer_name?: string;
@@ -19,9 +24,16 @@ export interface Shape {
   radii_cm?: number[];
   template?: TemplateKind;
   shape_id?: string;
+  /** Offset/contour provenance survives detachment and trimming. */
+  is_contour?: boolean;
+  hole_row?: HoleRowSpec;
   source_id?: string;
   offset_mm?: number;
   offset_outward?: boolean;
+}
+/** Old linked contours are recognizable even before the explicit flag is saved. */
+export function isContour(shape:Shape):boolean {
+  return shape.type!=='hole-row'&&!shape.template&&(shape.is_contour===true||!!shape.source_id);
 }
 export type GuideAxis = 'x' | 'y';
 export interface Guide {

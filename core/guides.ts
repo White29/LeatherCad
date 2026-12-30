@@ -1,9 +1,14 @@
 import {Bounds, Guide, GuideAxis, Shape} from './document';
 import {Point, bounds, center, fitRadii, lineEnds, rotate} from './geometry';
 import {roundedPolygonCorners, roundedPolygonLimits} from './polygon-fillet';
+import {holeRowParts} from './holes';
 
 /** True extrema of the nominal shape boundary, including rotated rounded arcs. */
 export function boundaryLimits(shape: Shape, axis: GuideAxis): [number, number] {
+  if(shape.type==='hole-row'){
+    const limits=holeRowParts(shape).map(s=>boundaryLimits(s,axis));
+    return [Math.min(...limits.map(v=>v[0])),Math.max(...limits.map(v=>v[1]))];
+  }
   const component=axis==='x' ? 0 : 1;
   if(shape.type==='polygon')return roundedPolygonLimits(shape.vertices_cm??[],shape.radii_cm??[],component);
   if (shape.type==='polyline') {const values=shape.vertices_cm!.map(p=>p[component]);return [Math.min(...values),Math.max(...values)];}
@@ -40,6 +45,7 @@ export function boundaryLimits(shape: Shape, axis: GuideAxis): [number, number] 
 
 /** Snap polygon guides to sharp vertices and real axis-parallel straight edges only. */
 export function boundarySnapPositions(shape:Shape,axis:GuideAxis):number[] {
+  if(shape.type==='hole-row')return holeRowParts(shape).flatMap(s=>boundarySnapPositions(s,axis));
   const component=axis==='x'?0:1;
   if(shape.type==='polygon'){
     const corners=roundedPolygonCorners(shape.vertices_cm??[],shape.radii_cm??[]),values:number[]=[];

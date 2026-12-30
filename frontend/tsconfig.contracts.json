@@ -12,6 +12,7 @@
     "../editor/**/*.ts",
     "src/app/cad-viewport.ts",
     "src/app/shortcuts.ts",
-    "src/app/home-files.ts"
+    "src/app/home-files.ts",
+    "src/app/layers-panel.ts"
   ]
 }

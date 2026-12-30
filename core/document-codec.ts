@@ -3,6 +3,8 @@ import {validLayerName} from './layers';
 import {MAX_VERTICES, polygonBounds, validPolygon} from './polygon';
 import {validPolyline, closedPolylineVertices} from './polyline';
 import {fitPolygonRadii} from './polygon-fillet';
+import {HOLE_KINDS, HoleKind, HoleRowSpec} from './document';
+import {validHoleRow,holeRowBounds} from './holes';
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Ожидался объект');
@@ -36,8 +38,8 @@ export function decodeDocument(text: string): CadDocument {
   const objects=raw['objects'].map((entry: unknown): Shape=>{
     const obj=record(entry);
     checkFields(obj,['type','coords','vertices_cm','color','thickness','direction','angle','radii_cm','template',
-      'shape_id','source_id','offset_mm','offset_outward','layer_id','layer_name','layer_hidden','layer_locked']);
-    const type=oneOf<ShapeType>(obj['type'],['rectangle','circle','line','polygon','polyline']);
+      'shape_id','is_contour','hole_row','source_id','offset_mm','offset_outward','layer_id','layer_name','layer_hidden','layer_locked']);
+    const type=oneOf<ShapeType>(obj['type'],['rectangle','circle','line','polygon','polyline','hole-row']);
     const c=obj['coords'];
     if (!Array.isArray(c) || c.length!==4) throw new Error('Некорректные координаты');
     const coords=c.map(v=>number(v,-1000000,1000000)) as Bounds;
@@ -46,6 +48,28 @@ export function decodeDocument(text: string): CadDocument {
     const shape: Shape={type,coords,color,thickness:number(obj['thickness'] ?? 2,0.000001,100000),
       direction:oneOf<Direction>(obj['direction'] ?? 'inside',['inside','outside','center']),
       angle:((number(obj['angle'] ?? 0,-1e9,1e9)%360)+360)%360};
+    if(type==='hole-row'){
+      if(obj['template']!==undefined||obj['source_id']!==undefined||obj['offset_mm']!==undefined||obj['offset_outward']!==undefined||
+        obj['radii_cm']!==undefined||obj['vertices_cm']!==undefined||obj['is_contour']===true)throw new Error('Invalid hole row');
+      const rawRow=record(obj['hole_row']);
+      checkFields(rawRow,['kind','spacing_mm','count','placements']);
+      const spec:HoleRowSpec={kind:oneOf<HoleKind>(rawRow['kind'],HOLE_KINDS),
+        spacing_mm:number(rawRow['spacing_mm'],rawRow['placements']===undefined?.001:0,rawRow['placements']===undefined?10000:1e8),count:number(rawRow['count'],1,1000)};
+      if(rawRow['placements']!==undefined){
+        if(!Array.isArray(rawRow['placements'])||rawRow['placements'].length!==spec.count)throw new Error('Invalid hole placements count');
+        spec.placements=rawRow['placements'].map((entry:unknown)=>{
+          const place=record(entry);checkFields(place,['position_cm','angle']);
+          const p=place['position_cm'];
+          if(!Array.isArray(p)||p.length!==2)throw new Error('Invalid hole position');
+          return {position_cm:[number(p[0],-2e6,2e6),number(p[1],-2e6,2e6)] as Vertex,angle:number(place['angle'],-360,360)};
+        });
+      }
+      if(!validHoleRow(spec))throw new Error('Invalid hole row parameters');
+      shape.hole_row=spec;
+      const expected=holeRowBounds(spec,[(coords[0]+coords[2])/2,(coords[1]+coords[3])/2]);
+      if(coords.some((v,i)=>Math.abs(v-expected[i])>1e-7))throw new Error('Invalid hole row bounds');
+      shape.direction='inside';
+    }else if(obj['hole_row']!==undefined)throw new Error('Unexpected hole row parameters');
     if (type==='polygon' || type==='polyline') {
       const vertices=obj['vertices_cm'];
       if (!Array.isArray(vertices) || vertices.length<(type==='polygon' ? 3 : 2) || vertices.length>MAX_VERTICES ||
@@ -94,12 +118,17 @@ export function decodeDocument(text: string): CadDocument {
       const fixed=templateShape(kind,(coords[0]+coords[2])/2,(coords[1]+coords[3])/2);
       Object.assign(shape,fixed,{color,angle:shape.angle,thickness:shape.thickness});
     }
+    if (obj['is_contour'] !== undefined) {
+      if(typeof obj['is_contour']!=='boolean'||(shape.template&&obj['is_contour']))throw new Error('Invalid contour flag');
+      shape.is_contour=obj['is_contour'];
+    }
     if (obj['shape_id'] !== undefined) shape.shape_id=identifier(obj['shape_id']);
     if (obj['source_id'] !== undefined) {
-      if (!shape.shape_id || shape.template || type === 'line' || type==='polyline' || typeof obj['offset_outward'] !== 'boolean') {
+      if (!shape.shape_id || shape.template || type === 'line' || type==='polyline' || type==='hole-row' || typeof obj['offset_outward'] !== 'boolean') {
         throw new Error('Некорректная связь контура');
       }
       shape.source_id=identifier(obj['source_id']);
+      shape.is_contour=true;
       shape.offset_mm=number(obj['offset_mm'],0.000001,1000000);
       shape.offset_outward=obj['offset_outward'];
       shape.direction='center';

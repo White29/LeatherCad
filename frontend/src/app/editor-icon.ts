@@ -28,10 +28,13 @@ const paths = {
   line: 'M6.3 17.7 17.7 6.3 M3.2 17.3h3.5v3.5H3.2z M17.3 3.2h3.5v3.5h-3.5z',
   fillet: 'M4 20v-6a10 10 0 0 1 10-10h6 M4 8V4h4',
   contour: 'M4 4.5h16v15H4z M7.5 8h9v8h-9z',
+  holes: 'M6 15a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6z M12 9a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6z M18 3a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6z',
+  knife: 'M9 11V6.5h12.5C20.3 12.1 15.9 16 9 16 M9 11H4a2 2 0 0 0-2 2v1a2 2 0 0 0 2 2h5z M5.5 13.5h.01',
   dimension: 'M3.5 5v14 M20.5 5v14 M4 12h16 M8 8.5 4 12l4 3.5 M16 8.5l4 3.5-4 3.5',
   link: 'M9.5 14.5l5-5 M8 11l-2.1 2.1a3.7 3.7 0 0 0 5.2 5.2l2.4-2.4 M10.5 8.1l2.4-2.4a3.7 3.7 0 0 1 5.2 5.2L16 13',
   template: 'M5 8h12.5v12H5z M8.5 8V4h12v12h-3 M8 12.5h6',
   resize: 'M4 9V4h5 M15 20h5v-5 M4.5 4.5l6 6 M19.5 19.5l-6-6',
+  close: 'M6 6 18 18 M18 6 6 18',
   delete: 'M4.7 6.5h14.6 M9 6.5V4h6v2.5 M6.8 6.5l.8 13H16.4l.8-13 M10.3 10v6 M13.7 10v6'
 } as const;
 
@@ -43,7 +46,7 @@ export type EditorIconName = keyof typeof paths;
   host: {'aria-hidden': 'true'},
   template: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
     stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" focusable="false">
-    <path [attr.d]="paths[name()]"/>
+    <path [attr.d]="paths[name()]" [attr.transform]="name()==='knife'?'rotate(-45 12 12)':null"/>
   </svg>`,
   styles: [`:host, svg { display: block; width: var(--icon-size, 20px); height: var(--icon-size, 20px); }`]
 })
