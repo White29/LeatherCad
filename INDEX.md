@@ -67,3 +67,4 @@
 | Проверки контрактов и границ архитектуры | [frontend/contracts](frontend/contracts/), [editor-contract.cjs](frontend/contracts/editor-contract.cjs), [tsconfig.contracts.json](frontend/tsconfig.contracts.json) |
 | Сборка portable без дубликатов Angular; лицензии в ASAR | [build_portable_web.ps1](build_portable_web.ps1), [package.json](frontend/package.json) |
 | Проверка среды portable | [portable-runtime.cjs](frontend/portable-runtime.cjs), [portable-runtime.json](portable-runtime.json) |
+| Лицензия LeatherCAD и загрузка portable для Windows x64 | [MIT](LICENSE), [последний выпуск](https://github.com/White29/LeatherCad/releases/latest) |
