@@ -223,7 +223,7 @@ button:disabled { opacity: .43; cursor: default; }
   font-weight: 600;
 }
 
-.topbar, .object-bar {
+.topbar {
   display: flex;
   align-items: center;
   flex: none;
@@ -260,24 +260,9 @@ button:disabled { opacity: .43; cursor: default; }
 .document-name > :first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dirty { font-size: 9px; color: var(--accent); }
 .brand { margin-left: auto; margin-right: 5px; font-size: 13px; letter-spacing: -.3px; }
-.object-bar { min-height: 34px; padding: 2px 10px; gap: 3px; }
-.object-label {
-  display: grid;
-  place-items: center;
-  align-self: stretch;
-  margin-right: 5px;
-  padding: 0 9px;
-  border: 1px solid var(--rule);
-  border-radius: 2px;
-  background: var(--ruler);
-  font-size: 11px;
-  font-weight: 650;
-  text-transform: uppercase;
-  letter-spacing: .35px;
-}
 .bar-button { --icon-size: 16px; height: 26px; padding: 0 7px; gap: 5px; font-size: 12px; }
 .bar-button[aria-pressed=true] { color: var(--accent); background: var(--active-bg); border-color: var(--accent); }
-.sheet-size { margin-left: auto; border-inline-start-color: var(--rule); border-radius: 0; }
+.canvas-controls { display: flex; flex: none; align-items: center; gap: 3px; padding-inline-start: 9px; border-inline-start: 1px solid var(--rule); }
 
 .workarea { flex: 1; min-height: 0; display: flex; }
 .tools, .inspector { flex: none; overflow: auto; background: var(--panel); }
@@ -338,9 +323,9 @@ input[type=color] { padding: 3px 5px; cursor: pointer; }
   gap: 12px;
   min-height: 42px;
   padding: 4px 10px;
-  overflow-x: auto;
   border-bottom: 1px solid var(--rule);
 }
+.parameter-fields { display: flex; align-items: center; flex: 1; min-width: 0; gap: 12px; min-height: 32px; overflow-x: auto; scrollbar-width: none; }
 .parameter-title, .parameter-bar h2 { flex: none; white-space: nowrap; margin: 0; }
 .parameter-title { color: var(--muted); font-size: 11px; }
 .parameter-bar h2 { font-size: 13px; }
@@ -350,7 +335,7 @@ input[type=color] { padding: 3px 5px; cursor: pointer; }
 .parameter-bar input[type=color] { width: 34px; }
 .color-control { display: flex; flex: none; align-items: center; gap: 5px; }
 .parameter-bar .hex-color { width: 75px; font-variant-numeric: tabular-nums; }
-.parameter-bar p { flex: none; margin: 0; font-size: 12px; }
+.parameter-bar p { flex: none; margin: 0; font-size: 12px; white-space: nowrap; }
 .parameter-bar .measurement { flex: none; margin: 0; padding: 3px 8px; border-block: 0; border-inline-start: 1px solid var(--rule); white-space: nowrap; }
 .holes-panel { flex: none; width: clamp(180px, 32vw, 540px); min-height: 0; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--rule); }
 .holes-heading { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--rule); }
@@ -366,6 +351,19 @@ input[type=color] { padding: 3px 5px; cursor: pointer; }
 .hole-number { gap: 6px; margin-bottom: 16px; }
 .hole-number input { max-width: 170px; }
 .hole-number input[readonly] { color: var(--muted); background: var(--panel); cursor: default; }
+.hole-follow-guides { display: flex; flex-direction: row; align-items: center; gap: 8px; margin-bottom: 16px; cursor: pointer; }
+.hole-follow-guides input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.hole-length { color: var(--muted); margin: 0 0 16px; }
+.hole-fit-panel { border: 1px solid var(--rule); border-radius: 10px; padding: 12px; }
+.hole-fit-panel h3 { margin: 0 0 8px; font-size: 13px; }
+.hole-fit-panel p { margin: 0 0 10px; color: var(--muted); }
+.hole-fit-panel p:last-child { margin-bottom: 0; }
+.hole-fit-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin-bottom: 10px; }
+.hole-fit-grid button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 4px; border-radius: 6px; background: transparent; }
+.hole-fit-plus { color: #43a873; border-color: color-mix(in srgb,#43a873,var(--rule) 50%); }
+.hole-fit-minus { color: #cf6666; border-color: color-mix(in srgb,#cf6666,var(--rule) 50%); }
+.hole-fit-plus:hover:not(:disabled), .hole-fit-plus[aria-pressed=true] { background: color-mix(in srgb,#43a873,var(--panel) 22%); }
+.hole-fit-minus:hover:not(:disabled), .hole-fit-minus[aria-pressed=true] { background: color-mix(in srgb,#cf6666,var(--panel) 22%); }
 .holes-actions { display: flex; flex: none; gap: 8px; padding: 12px; border-top: 1px solid var(--rule); }
 .holes-actions button { flex: 1; min-width: 0; padding: 8px 4px; border-radius: 6px; color: var(--text); background: transparent; border-color: var(--rule); font-weight: 600;
   transition: background-color 120ms, color 120ms, border-color 120ms; } .holes-actions button:focus-visible { outline-color: var(--muted); }
@@ -429,6 +427,6 @@ input[type=color] { padding: 3px 5px; cursor: pointer; }
   .inspector { width: auto; border-left: 0; border-top: 1px solid var(--rule); }
   .brand { display: none; }
   .theme { margin-left: auto; }
-  .topbar, .object-bar { padding-inline: 5px; }
-  .sheet-size { font-size: 0; gap: 0; width: 32px; }
+  .topbar, .parameter-bar { padding-inline: 5px; }
+  .canvas-controls .bar-button { font-size: 0; gap: 0; width: 32px; }
 }

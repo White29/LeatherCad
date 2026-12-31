@@ -26,6 +26,8 @@ export interface Shape {
   shape_id?: string;
   /** Offset/contour provenance survives detachment and trimming. */
   is_contour?: boolean;
+  /** Historical origin of a detached contour. Used only by hole fitting, never by live offsets. */
+  contour_origin?: {shape_id:string;offset_mm:number;outward:boolean};
   hole_row?: HoleRowSpec;
   source_id?: string;
   offset_mm?: number;

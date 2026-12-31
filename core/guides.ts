@@ -153,6 +153,60 @@ export function moveGuideAt(guides:readonly Guide[],index:number,position:number
     old.guide_id&&g.copy_source_id===old.guide_id?{...g,copy_origin_cm:position}:g);
 }
 
+
+/** Pair corresponding snap anchors rather than re-snapping a moved ruler to
+ * whichever object happens to be nearest. No attachment is inferred by distance. */
+function pairedSnapPositions(before:Shape,after:Shape,axis:GuideAxis):[number,number][] {
+  if(before.type!==after.type||before.type==='hole-row')return [];
+  const c=axis==='x'?0:1;
+  if(before.type==='polyline'){
+    const a=before.vertices_cm??[],b=after.vertices_cm??[];
+    return a.length===b.length?a.map((v,i)=>[v[c],b[i][c]]):[];
+  }
+  if(before.type==='polygon'){
+    const a=roundedPolygonCorners(before.vertices_cm??[],before.radii_cm??[]),b=roundedPolygonCorners(after.vertices_cm??[],after.radii_cm??[]);
+    if(a.length!==b.length)return [];
+    const pairs:[number,number][]=[];
+    for(let i=0;i<a.length;i++){
+      const n=(i+1)%a.length;
+      if(a[i].radius===0&&b[i].radius===0)pairs.push([a[i].enter[c],b[i].enter[c]]);
+      if(Math.hypot(a[i].exit[0]-a[n].enter[0],a[i].exit[1]-a[n].enter[1])>1e-8&&
+        Math.hypot(b[i].exit[0]-b[n].enter[0],b[i].exit[1]-b[n].enter[1])>1e-8&&
+        Math.abs(a[i].exit[c]-a[n].enter[c])<=1e-8&&Math.abs(b[i].exit[c]-b[n].enter[c])<=1e-8)
+        pairs.push([a[i].exit[c],b[i].exit[c]]);
+    }
+    return pairs;
+  }
+  const a=boundaryLimits(before,axis),b=boundaryLimits(after,axis);
+  return [[a[0],b[0]],[a[1],b[1]]];
+}
+/**
+ * For an explicit hole fitting operation, move only guides already coincident
+ * with a snap anchor on a changed visible shape. Preserve ids and copy origins.
+ * The selected contour wins over another affected figure; ambiguous anchors
+ * within the same priority stay put instead of jumping to an arbitrary side.
+ */
+export function followFittedGuides(guides:readonly Guide[],before:readonly Shape[],after:readonly Shape[],selectedLayerId:number):Guide[] {
+  const EPS=1e-7;
+  const changed=before.flatMap(old=>{
+    if(old.layer_hidden||old.type==='hole-row')return [];
+    const next=after.find(s=>s.layer_id===old.layer_id);
+    if(!next||JSON.stringify([old.type,old.coords,old.angle,old.vertices_cm,old.radii_cm])===
+      JSON.stringify([next.type,next.coords,next.angle,next.vertices_cm,next.radii_cm]))return [];
+    return [{old,next,priority:old.layer_id===selectedLayerId?0:1,
+      pairs:{x:pairedSnapPositions(old,next,'x'),y:pairedSnapPositions(old,next,'y')}}];
+  });
+  const targets=guides.map(g=>{
+    const candidates=changed.flatMap(s=>s.pairs[g.axis].filter(([a])=>Math.abs(a-g.position_cm)<=EPS).map(([,b])=>({b,priority:s.priority})));
+    if(!candidates.length)return g.position_cm;
+    const priority=Math.min(...candidates.map(c=>c.priority)),nearest=candidates.filter(c=>c.priority===priority);
+    return nearest.every(c=>Math.abs(c.b-nearest[0].b)<=EPS)?nearest[0].b:g.position_cm;
+  });
+  let result=[...guides];
+  targets.forEach((p,i)=>{if(Math.abs(p-guides[i].position_cm)>EPS)result=moveGuideAt(result,i,p);});
+  return result;
+}
+
 /** Use only guides inside the sheet; preserve the exact snapped coordinate. */
 export function snapDrawingPoint(point:Point,guides:readonly Guide[],tolerance:number,width:number,height:number,clamp=false) {
   const p:Point=clamp?[Math.max(0,Math.min(width,point[0])),Math.max(0,Math.min(height,point[1]))]:point;

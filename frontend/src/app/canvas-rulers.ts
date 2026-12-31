@@ -82,9 +82,4 @@ export function drawSheet(ctx: CanvasRenderingContext2D, width: number, height: 
   ctx.strokeStyle = colours.border;
   ctx.lineWidth = 1;
   ctx.strokeRect(left, top, sheetWidth, sheetHeight);
-  if (showGrid) {
-    ctx.fillStyle = colours.guide;
-    ctx.fillRect(Math.round(left), 0, 1, height);
-    ctx.fillRect(0, Math.round(top), width, 1);
-  }
 }

@@ -38,7 +38,7 @@ export function decodeDocument(text: string): CadDocument {
   const objects=raw['objects'].map((entry: unknown): Shape=>{
     const obj=record(entry);
     checkFields(obj,['type','coords','vertices_cm','color','thickness','direction','angle','radii_cm','template',
-      'shape_id','is_contour','hole_row','source_id','offset_mm','offset_outward','layer_id','layer_name','layer_hidden','layer_locked']);
+      'shape_id','is_contour','contour_origin','hole_row','source_id','offset_mm','offset_outward','layer_id','layer_name','layer_hidden','layer_locked']);
     const type=oneOf<ShapeType>(obj['type'],['rectangle','circle','line','polygon','polyline','hole-row']);
     const c=obj['coords'];
     if (!Array.isArray(c) || c.length!==4) throw new Error('Некорректные координаты');
@@ -132,6 +132,12 @@ export function decodeDocument(text: string): CadDocument {
       shape.offset_mm=number(obj['offset_mm'],0.000001,1000000);
       shape.offset_outward=obj['offset_outward'];
       shape.direction='center';
+    }
+    if(obj['contour_origin']!==undefined){
+      const origin=record(obj['contour_origin']);checkFields(origin,['shape_id','offset_mm','outward']);
+      if(!shape.is_contour||shape.template||shape.type==='hole-row'||shape.source_id||typeof origin['outward']!=='boolean')throw new Error('Invalid contour origin');
+      const id=identifier(origin['shape_id']);if(id===shape.shape_id)throw new Error('Invalid contour origin');
+      shape.contour_origin={shape_id:id,offset_mm:number(origin['offset_mm'],0.000001,1000000),outward:origin['outward']};
     }
     return shape;
   });

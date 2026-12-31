@@ -11,13 +11,19 @@ import {snapPointToGuides, snapTranslationToGuides, duplicateGuideAt, moveGuideA
 import {normalizeLayers, geometryEditable, validLayerName, reorderLayers} from '../core/layers';
 import {hitGuideDimension} from '../core/dimensions';
 import {KnifeTrim,knifeTrim,knifeFragments} from '../core/knife';
-import {hitGuide} from '../core/guides';
-import {DEFAULT_HOLE_ROW,MAX_HOLE_COUNT} from '../core/holes';
-import {measureHolePath,holePathSpacing,uniformHolePlacements} from '../core/hole-layout';
+import {hitGuide,followFittedGuides} from '../core/guides';
+import {symmetryShape} from '../core/symmetry';
+import {DEFAULT_HOLE_ROW} from '../core/holes';
+import {measureHolePath,uniformHolePlacements} from '../core/hole-layout';
+import {HoleFitMode,holeStepFit,holeFitEdge,fitHoleContour,canFitHoleContour,HoleAdjustment} from '../core/hole-fit';
 import {createContourHoleRow} from '../core/holes';
 
-export type Tool = 'cursor' | 'pan' | Exclude<ShapeType,'polygon'|'polyline'|'hole-row'> | 'fillet' | 'contour' | 'template' | 'link' | 'dimension' | 'knife' | 'holes';
+export type Tool = 'cursor' | 'pan' | Exclude<ShapeType,'polygon'|'polyline'|'hole-row'> | 'fillet' | 'contour' | 'template' | 'link' | 'dimension' | 'knife' | 'holes' | 'symmetry';
 export type ShapeContextTarget={layerId:number;action:'convert'|'deleteVertices'|'detachContour';sourceId?:string;vertices:readonly number[];enabled:boolean;radiiMm:{order:number;radius:number}[]};
+type HoleSession={
+  id:string;beforeProject:string;dirtyBefore:boolean;savedSnapshot?:string;
+  geometryBefore:Map<number,Shape>;guidesBefore:Map<number,Guide>;snapshots:WeakSet<CadDocument>;
+};
 type Gesture = {kind: 'draw' | 'move' | 'resize' | 'vertex'; start: Point; original: Shape; before: CadDocument; handle?: number; circleSnapSide?:number; moved?:boolean};
 
 /** Owns document mutations and history. No Angular or DOM dependency. */
@@ -34,11 +40,19 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   private pageSessions:{document:CadDocument;history:CadDocument[]}[]=[];
   readonly tool=signal<Tool>('cursor');
   readonly selected=signal<number | null>(null);
+  private readonly symmetryLayer=signal<number|null>(null);
+  readonly symmetrySource=computed(()=>{
+    if(this.tool()!=='symmetry'||this.symmetryLayer()===null)return null;
+    const shape=this.document()?.objects.find(s=>s.layer_id===this.symmetryLayer());
+    return shape&&!shape.layer_hidden&&!shape.layer_locked&&!this.invalid().has(shape.shape_id??'')?shape:null;
+  });
   private readonly holesLayer=signal<number|null>(null);
-  /** Only the row created by this open panel is provisional; other layers are never replaced. */
-  private holeSession:{id:string;beforeProject:string;dirtyBefore:boolean;savedSnapshot?:string}|null=null;
+  /** The current panel owns its draft row and all contour adjustments until finishing. */
+  private holeSession:HoleSession|null=null;
   readonly holeKind=signal<HoleKind>(DEFAULT_HOLE_ROW.kind);
-  readonly holeCount=signal(String(DEFAULT_HOLE_ROW.count));
+  readonly holeSpacing=signal(String(DEFAULT_HOLE_ROW.spacing_mm));
+  readonly holeFitMode=signal<HoleFitMode|null>(null);
+  readonly holeFollowGuides=signal(false);
   /** A temporary choice for the future hole-placement settings, never a drawing mutation. */
   readonly holesContour=computed(()=>{
     if(this.tool()!=='holes'||this.holesLayer()===null)return null;
@@ -46,13 +60,17 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     return candidate&&this.holesEligible(candidate)?candidate:null;
   });
   readonly holePath=computed(()=>{const shape=this.holesContour();return shape?measureHolePath(shape):null;});
+  readonly holeFit=computed(()=>{const path=this.holePath();return path?holeStepFit(path,Number(this.holeSpacing())):null;});
+  readonly holeCount=computed(()=>String(this.holeFit()?.count??''));
   readonly holeParameters=computed<null|HoleRowSpec>(()=>{
-    const path=this.holePath(),count=Number(this.holeCount());
-    if(!path||!Number.isInteger(count)||count<1||count>MAX_HOLE_COUNT)return null;
-    const spacing=holePathSpacing(path,count);
-    return spacing===null?null:{kind:this.holeKind(),spacing_mm:spacing,count};
+    const fit=this.holeFit();
+    return fit?.count?{kind:this.holeKind(),spacing_mm:fit.spacing_mm,count:fit.count}:null;
   });
-  readonly holeSpacing=computed(()=>{const p=this.holeParameters();return p?String(Number(p.spacing_mm.toFixed(3))):'';});
+  readonly holeFitEditable=computed(()=>{
+    const doc=this.document(),shape=this.holesContour();
+    return !!doc&&!!shape&&canFitHoleContour(doc,shape.layer_id!)&&(!this.holeSession||!doc.objects.some(s=>s.shape_id===this.holeSession!.id&&s.layer_locked));
+  });
+  readonly holeFitHasEdges=computed(()=>this.holePath()?.segments.some(s=>s.segment.kind==='line')??false);
   private readonly vertexSelection=signal<ReadonlySet<number>>(new Set());
   readonly selectedVertices=this.vertexSelection.asReadonly();
   readonly marqueeSelection=signal<ReadonlySet<number>>(new Set());
@@ -122,7 +140,8 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   }
   private activatePage(index:number):void {
     this.holeSession=null;
-    this.holesLayer.set(null);
+    this.holesLayer.set(null);this.holeFitMode.set(null);this.holeFollowGuides.set(false);
+    this.symmetryLayer.set(null);
     const session=this.pageSessions[index];
     this.activePageState.set(index);
     this.history=session.history;
@@ -198,6 +217,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   }
   private commit(before: CadDocument): void {
     if (JSON.stringify(before)===JSON.stringify(this.document())) return;
+    this.holeSession?.snapshots.add(before);
     this.history.push(before);
     if (this.history.length>300) this.history.shift();
     this.canUndo.set(true);
@@ -208,6 +228,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   undo(): void {
     if(this.holeSession&&this.holesLayer()!==null){this.cancelHoles();return;}
     this.finalizeHoleSession();
+    this.symmetryLayer.set(null);
     this.clearVertexSelection();
     this.finishLine();
     this.clearGuideSelection();
@@ -235,6 +256,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   }
   /** Cancel a live gesture, not a finished history entry; keep the chosen drawing tool. */
   cancelCurrentAction():void {
+    this.symmetryLayer.set(null);
     this.finalizeHoleSession();
     const before=this.gesture?.before??this.groupGesture?.before;
     this.gesture=null;this.groupGesture=null;
@@ -252,6 +274,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     this.cancelCurrentAction();this.chooseTool('cursor');
   }
   chooseTool(tool: Tool): void {
+    this.symmetryLayer.set(null);
     this.finalizeHoleSession();
     this.finishLine();
     this.clearGuideSelection();
@@ -283,6 +306,37 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     if(!doc||this.tool()!=='contour')return -1;
     return hitOutlineIndex(doc.objects,p,tolerance,this.invalid(),true,-1,false);
   }
+  /** The source and then a visible reference guide are selected in separate stages. */
+  symmetryTarget(p:Point,tolerance:number):number {
+    if(this.tool()!=='symmetry'||this.symmetrySource())return -1;
+    return this.hit(p,tolerance);
+  }
+  symmetryGuideTarget(p:Point,tolerance:number):number|null {
+    if(this.tool()!=='symmetry'||!this.symmetrySource()||this.guideLayer().hidden)return null;
+    return hitGuide(this.document()?.guides??[],p,tolerance);
+  }
+  pickSymmetry(p:Point,tolerance:number):void {
+    const doc=this.document();
+    if(!doc||this.tool()!=='symmetry')return;
+    const source=this.symmetrySource();
+    if(!source){
+      const index=this.symmetryTarget(p,tolerance);
+      if(index>=0){this.symmetryLayer.set(doc.objects[index].layer_id!);this.message.set('');}
+      return;
+    }
+    const guideIndex=this.symmetryGuideTarget(p,tolerance);
+    if(guideIndex===null)return;
+    const result=symmetryShape(source,doc.guides![guideIndex]);
+    if(result.kind==='unchanged'){this.message.set('Фигура уже лежит на оси симметрии');return;}
+    if(result.kind==='invalid'){this.message.set('Невозможно построить симметричный контур');return;}
+    if(result.kind==='merge'&&!this.canEdit(source)){this.message.set('Слой заблокирован');return;}
+    this.finishColorEdit();
+    const before=structuredClone(doc);
+    if(result.kind==='copy')result.shape.shape_id=crypto.randomUUID();
+    const objects=result.kind==='merge'?doc.objects.map(s=>s.layer_id===source.layer_id?result.shape:s):[...doc.objects,result.shape];
+    this.symmetryLayer.set(null);this.message.set('');
+    this.publish({...doc,objects});this.commit(before);this.chooseTool('cursor');
+  }
   private holesEligible(shape:Shape):boolean {
     return isContour(shape)&&!shape.layer_hidden&&!shape.layer_locked&&!this.invalid().has(shape.shape_id??'');
   }
@@ -299,24 +353,97 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
     return index;
   }
   pickHolesContour(p:Point,tolerance:number):void {
+    if(this.holeFitMode()){this.applyHoleFitAt(p,tolerance);return;}
     const index=this.holesTarget(p,tolerance);
     if(index>=0){this.finalizeHoleSession();this.holesLayer.set(this.document()!.objects[index].layer_id!);}
   }
-  /** Ignore provisional rows in history snapshots of unrelated layer changes.
-   * This also eliminates history entries which changed only the draft itself. */
-  private stripHoleHistory(id:string,without:CadDocument):void {
-    const snapshots=this.history.map(d=>d.objects.some(s=>s.shape_id===id)?
-      {...d,objects:d.objects.filter(s=>s.shape_id!==id)}:d);
+  setHoleSpacing(value:string):void {this.holeSpacing.set(value);this.holeFitMode.set(null);this.message.set('');}
+  /** Directional modes wait for a straight edge; global modes and circles are immediate. */
+  chooseHoleFit(mode:HoleFitMode):void {
+    const fit=this.holeFit(),shape=this.holesContour();
+    if(!fit||!shape||!this.holeFitEditable())return;
+    const option=mode==='add'||mode==='expand'?fit.add:fit.remove;
+    if(!option)return;
+    if(mode==='expand'||mode==='compress'||shape.type==='circle'){
+      const doc=this.document()!,result=fitHoleContour(doc,shape.layer_id!,option.length_cm,mode);
+      if(result)this.commitHoleFit(result);else this.message.set('Невозможно изменить контур на заданную длину');
+      return;
+    }
+    this.holeFitMode.set(this.holeFitMode()===mode?null:mode);this.message.set('');
+  }
+  holeFitPreview(p:Point,tolerance:number):HoleAdjustment|null {
+    const mode=this.holeFitMode(),fit=this.holeFit(),shape=this.holesContour(),doc=this.document();
+    if(!mode||!fit||!shape||!doc||!this.holeFitEditable())return null;
+    const option=mode==='add'?fit.add:fit.remove,edge=holeFitEdge(shape,p,tolerance);
+    return option&&edge?fitHoleContour(doc,shape.layer_id!,option.length_cm,mode,edge):null;
+  }
+  private applyHoleFitAt(p:Point,tolerance:number):void {
+    const result=this.holeFitPreview(p,tolerance);
+    if(result)this.commitHoleFit(result);
+    else if(this.holesContour()&&holeFitEdge(this.holesContour()!,p,tolerance))this.message.set('Здесь нельзя изменить длину без нарушения геометрии');
+  }
+  private commitHoleFit(result:HoleAdjustment):void {
+    this.finishColorEdit();
+    const doc=this.document();if(!doc)return;
+    const session=this.beginHoleSession(),before=structuredClone(doc);
+    const hadRow=doc.objects.some(s=>s.shape_id===session.id);
+    // Capture the original geometry once per affected layer. Layer name,
+    // visibility and lock changes made independently during the panel survive.
+    for(const shape of before.objects){
+      const next=result.objects.find(s=>s.layer_id===shape.layer_id);
+      if(next&&JSON.stringify(next)!==JSON.stringify(shape)&&!session.geometryBefore.has(shape.layer_id!))
+        session.geometryBefore.set(shape.layer_id!,shape);
+    }
+    let guides=doc.guides;
+    if(this.holeFollowGuides()&&this.guidesEditable()&&guides?.length){
+      const adjusted=followFittedGuides(guides,doc.objects,result.objects,result.contour.layer_id!);
+      for(let i=0;i<guides.length;i++){
+        if(JSON.stringify(adjusted[i])!==JSON.stringify(guides[i])&&!session.guidesBefore.has(i))
+          session.guidesBefore.set(i,structuredClone(guides[i]));
+      }
+      guides=adjusted;
+    }
+    this.holeFitMode.set(null);
+    this.publish({...doc,objects:result.objects,guides});this.commit(before);
+    // If Apply was already used, replace that draft on the corrected contour,
+    // keeping its stable layer. Do not generate marks just from fitting.
+    if(hadRow&&this.holeParameters())this.applyHoleRow();
+    this.message.set('');
+  }
+  private beginHoleSession():HoleSession {
+    if(!this.holeSession)this.holeSession={id:crypto.randomUUID(),beforeProject:JSON.stringify(this.project()),
+      dirtyBefore:this.dirty(),geometryBefore:new Map(),guidesBefore:new Map(),snapshots:new WeakSet()};
+    return this.holeSession;
+  }
+  /** Undo only geometry owned by this panel, not unrelated layer changes. */
+  private withoutHoleDraft(doc:CadDocument,session:HoleSession,rollback:boolean):CadDocument {
+    const guides=rollback&&session.guidesBefore.size?doc.guides?.map((guide,i)=>{
+      const old=session.guidesBefore.get(i);
+      return old&&old.axis===guide.axis&&old.guide_id===guide.guide_id?{...old}:guide;
+    }):doc.guides;
+    return {...doc,guides,objects:doc.objects.filter(s=>s.shape_id!==session.id).map(s=>{
+      const original=rollback?session.geometryBefore.get(s.layer_id!):undefined;
+      if(!original||s.shape_id!==original.shape_id)return s;
+      return {...s,coords:[...original.coords],vertices_cm:original.vertices_cm?.map(v=>[...v] as Point),
+        radii_cm:original.radii_cm?.slice(),angle:original.angle,type:original.type,direction:original.direction,
+        contour_origin:original.contour_origin?structuredClone(original.contour_origin):undefined,
+        is_contour:original.is_contour,source_id:original.source_id,offset_mm:original.offset_mm,offset_outward:original.offset_outward};
+    })};
+  }
+  /** Remove the draft row and, on cancellation, provisional corrections from
+   * snapshots created during this panel only. Retain earlier undo history. */
+  private stripHoleHistory(session:HoleSession,without:CadDocument,rollback=false):void {
+    const snapshots=this.history.map(d=>this.withoutHoleDraft(d,session,rollback&&session.snapshots.has(d)));
     this.history=snapshots.filter((d,i)=>JSON.stringify(d)!==JSON.stringify(snapshots[i+1]??without));
     this.canUndo.set(this.history.length>0);
   }
   /** Commit the last applied geometry once, on closing the panel or leaving its tool. */
   private finalizeHoleSession():void {
     const session=this.holeSession,doc=this.document();
-    this.holeSession=null;this.holesLayer.set(null);
+    this.holeSession=null;this.holesLayer.set(null);this.holeFitMode.set(null);this.holeFollowGuides.set(false);
     if(!session||!doc)return;
-    const without={...doc,objects:doc.objects.filter(s=>s.shape_id!==session.id)};
-    this.stripHoleHistory(session.id,without);
+    const without=this.withoutHoleDraft(doc,session,false);
+    this.stripHoleHistory(session,without);
     if(without.objects.length!==doc.objects.length){
       const dirty=this.dirty();
       this.commit(structuredClone(without));
@@ -325,13 +452,13 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   }
   /** The header cross leaves the last applied row and returns to the cursor. */
   finishHoles():void {this.chooseTool('cursor');}
-  /** Roll back only the row of this panel, including its layer and interim history. */
+  /** Roll back this entire panel: row, contour/base corrections and interim history. */
   cancelHoles():void {
     const session=this.holeSession,doc=this.document();
-    this.holeSession=null;this.holesLayer.set(null);
+    this.holeSession=null;this.holesLayer.set(null);this.holeFitMode.set(null);this.holeFollowGuides.set(false);
     if(session&&doc){
-      const without={...doc,objects:doc.objects.filter(s=>s.shape_id!==session.id)};
-      this.stripHoleHistory(session.id,without);
+      const without=this.withoutHoleDraft(doc,session,true);
+      this.stripHoleHistory(session,without,true);
       this.publish(without);
       const current=JSON.stringify(this.project());
       this.dirty.set(session.savedSnapshot!==undefined?current!==session.savedSnapshot:
@@ -353,9 +480,8 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
       // Preserve the exact layer identity, order, name and visibility; replace only its geometry.
       doc.objects[index]={...old,...row,shape_id:old.shape_id};
     }else{
-      const id=crypto.randomUUID();
-      this.holeSession={id,beforeProject:JSON.stringify(this.project()),dirtyBefore:this.dirty()};
-      doc.objects.push({...row,shape_id:id});
+      const session=this.beginHoleSession();
+      doc.objects.push({...row,shape_id:session.id});
     }
     this.publish(doc);
     this.canUndo.set(true);this.dirty.set(true);
@@ -414,7 +540,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
         if(i===index)return fragments;
         if(shape.shape_id&&s.source_id===shape.shape_id){
           detached=true;
-          const next={...s,is_contour:true};delete next.source_id;delete next.offset_mm;delete next.offset_outward;return [next];
+          const next={...s,is_contour:true,contour_origin:{shape_id:s.source_id!,offset_mm:s.offset_mm!,outward:s.offset_outward!}};delete next.source_id;delete next.offset_mm;delete next.offset_outward;return [next];
         }
         return [s];
       });
@@ -550,6 +676,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   pointerDown(p: Point, tolerance: number, guideTolerance=tolerance,additiveVertex=false): boolean | void {
     const tool=this.tool();
     if(tool==='dimension'){this.pickDimensionGuide(p,tolerance);return;}
+    if(tool==='symmetry'){this.pickSymmetry(p,tolerance);return;}
     if(tool==='holes'){this.pickHolesContour(p,tolerance);return;}
     this.clearGuideSelection();
     this.finishColorEdit();
@@ -713,6 +840,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
   private detachContour(doc:CadDocument,index:number,shape:Shape):void {
     const before=structuredClone(doc),detached={...shape};
     detached.is_contour=true;
+    detached.contour_origin={shape_id:shape.source_id!,offset_mm:shape.offset_mm!,outward:shape.offset_outward!};
     delete detached.source_id;
     delete detached.offset_mm;
     delete detached.offset_outward;
@@ -1259,7 +1387,7 @@ export function createEditorStore({signal, computed}: EditorReactivity) {
         throw new Error('Радиусы углов не совпадают');
       }
       const before=structuredClone(doc);
-      a.source_id=this.identify(b); this.identify(a); a.is_contour=true;
+      a.source_id=this.identify(b); this.identify(a); a.is_contour=true;delete a.contour_origin;
       a.offset_mm=Math.abs(d)*10; a.offset_outward=d>0; a.direction='center';
       this.tool.set('cursor'); this.setSelected(target); this.linkTarget=null;
       this.publish(doc); this.commit(before); this.message.set('');

@@ -109,6 +109,7 @@ test('detach linked contour via context menu without changing geometry, style, i
   store.applyShapeContext(target);
   const after=JSON.parse(encodeDocument(store.document())),expected=structuredClone(before);
   for(const key of ['source_id','offset_mm','offset_outward'])delete expected.objects[1][key];
+  expected.objects[1].contour_origin={shape_id:'base',offset_mm:3,outward:false};
   assert.deepEqual(after,expected);
   // A stale detach action cannot transform an already detached figure.
   store.applyShapeContext(target);assert.deepEqual(JSON.parse(encodeDocument(store.document())),expected);
@@ -578,8 +579,8 @@ test('apply updates one hole row per panel, stays open, supports layer visibilit
   s.chooseTool('contour');s.pointerDown([7,2],.03);
   s.chooseTool('holes');assert.equal(s.applyHoleRow(),false);
   s.pointerDown([7,2.3],.03);assert.ok(s.holesContour());
-  s.holeCount.set('0');assert.equal(s.holeParameters(),null);assert.equal(s.applyHoleRow(),false);assert.equal(s.document().objects.length,2);
-  s.holeCount.set('4');s.holeKind.set('french');assert.equal(s.holeSpacing(),'84');
+  s.setHoleSpacing('0');assert.equal(s.holeParameters(),null);assert.equal(s.applyHoleRow(),false);assert.equal(s.document().objects.length,2);
+  s.setHoleSpacing(String(336/4));s.holeKind.set('french');assert.equal(s.holeSpacing(),'84');
   assert.equal(s.applyHoleRow(),true);assert.ok(s.holesContour());assert.equal(s.tool(),'holes');
   assert.equal(s.document().objects.length,3);
   const row=s.document().objects[2];assert.equal(row.type,'hole-row');assert.equal(row.source_id,undefined);
@@ -591,7 +592,7 @@ test('apply updates one hole row per panel, stays open, supports layer visibilit
     assert.ok(boundaryDistance(s.document().objects[1],c)<1e-8);
   }
   assert.equal(holeRowParts(row).length,4);assert.equal(row.layer_id,3);
-  s.holeKind.set('diamond');s.holeCount.set('8');assert.equal(s.applyHoleRow(),true);assert.equal(s.document().objects.length,3);
+  s.holeKind.set('diamond');s.setHoleSpacing(String(336/8));assert.equal(s.applyHoleRow(),true);assert.equal(s.document().objects.length,3);
   const updated=s.document().objects[2];assert.equal(updated.layer_id,row.layer_id);assert.equal(updated.shape_id,row.shape_id);
   assert.equal(updated.hole_row.kind,'diamond');assert.equal(updated.hole_row.count,8);
   s.finishHoles();assert.equal(s.tool(),'cursor');assert.equal(s.holesContour(),null);
@@ -605,7 +606,7 @@ test('apply updates one hole row per panel, stays open, supports layer visibilit
   reopened.selectLayer(2);reopened.deleteSelected();assert.equal(reopened.document().objects.length,3);
   reopened.toggleLayer(2,'layer_locked');reopened.selectLayer(2);reopened.deleteSelected();
   assert.equal(reopened.document().objects.length,2);reopened.undo();assert.equal(reopened.document().objects.length,3);
-  s.chooseTool('holes');s.pointerDown([7,2.3],.03);s.holeCount.set('1001');
+  s.chooseTool('holes');s.pointerDown([7,2.3],.03);s.setHoleSpacing(String(336/1001));
   assert.equal(s.applyHoleRow(),false);assert.equal(s.document().objects.length,3);
 });
 
@@ -616,13 +617,13 @@ test('cancel rolls back only the current hole layer, and finalized operations re
   s.open(source,'test.lcad');
   const begin=()=>{s.chooseTool('holes');s.pointerDown([7,2.3],.03);assert.ok(s.holesContour());};
   begin();s.applyHoleRow();const id=s.document().objects.at(-1).shape_id;
-  s.holeCount.set('12');s.holeKind.set('french');s.applyHoleRow();
+  s.setHoleSpacing(String(336/12));s.holeKind.set('french');s.applyHoleRow();
   assert.equal(s.document().objects.at(-1).shape_id,id);assert.equal(s.document().objects.length,3);
   s.cancelHoles();assert.equal(s.document().objects.length,2);assert.equal(s.tool(),'cursor');
   assert.equal(s.dirty(),false);assert.equal(s.canUndo(),false);
   begin();s.applyHoleRow();s.finishHoles();assert.equal(s.document().objects.length,3);assert.equal(s.tool(),'cursor');
   const stable=s.document().objects.at(-1).shape_id;
-  begin();s.holeCount.set('6');s.applyHoleRow();assert.equal(s.document().objects.length,4);assert.notEqual(s.document().objects.at(-1).shape_id,stable);
+  begin();s.setHoleSpacing(String(336/6));s.applyHoleRow();assert.equal(s.document().objects.length,4);assert.notEqual(s.document().objects.at(-1).shape_id,stable);
   s.cancelHoles();assert.equal(s.document().objects.length,3);assert.equal(s.document().objects.at(-1).shape_id,stable);
   s.undo();assert.equal(s.document().objects.length,2);assert.equal(s.canUndo(),false);
 });
@@ -640,7 +641,7 @@ test('cancel preserves independent layer edits and removes draft-only undo histo
   s.undo();assert.equal(s.document().objects[1].layer_hidden,false);
   s.undo();assert.equal(s.document().objects[0].layer_name,undefined);assert.equal(s.canUndo(),false);
   s.chooseTool('holes');s.pointerDown([7,2.3],.03);s.applyHoleRow();
-  s.renameLayer(s.document().objects[2].layer_id,'Draft');s.renameLayer(1,'Keep this');s.holeCount.set('9');s.applyHoleRow();
+  s.renameLayer(s.document().objects[2].layer_id,'Draft');s.renameLayer(1,'Keep this');s.setHoleSpacing(String(336/9));s.applyHoleRow();
   s.cancelHoles();assert.equal(s.document().objects.length,2);assert.equal(s.document().objects[0].layer_name,'Keep this');
   s.undo();assert.equal(s.document().objects.length,2);assert.equal(s.document().objects[0].layer_name,undefined);assert.equal(s.canUndo(),false);
 });
@@ -649,7 +650,7 @@ test('saved provisional geometry keeps correct dirty status; Escape cancels and 
   s.chooseTool('contour');s.pointerDown([7,2],.03);s.open(encodeDocument(s.document()),'test.lcad');
   const begin=()=>{s.chooseTool('holes');s.pointerDown([7,2.3],.03);s.applyHoleRow();};
   begin();s.markSaved(JSON.stringify(s.project()));assert.equal(s.dirty(),false);
-  s.holeCount.set('13');s.applyHoleRow();s.cancelHoles();
+  s.setHoleSpacing(String(336/13));s.applyHoleRow();s.cancelHoles();
   assert.equal(s.document().objects.length,2);assert.equal(s.dirty(),true);
   s.markSaved(JSON.stringify(s.project()));
   begin();s.markSaved(JSON.stringify(s.project()));s.finishHoles();assert.equal(s.dirty(),false);assert.equal(s.document().objects.length,3);

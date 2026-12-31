@@ -116,16 +116,8 @@
       (click)="store.theme.set(store.theme()==='dark' ? 'light' : 'dark')"><lc-icon name="theme"/></button>
   </header>
 
-  <div class="object-bar" role="group" aria-labelledby="object-group">
-    <span class="object-label" id="object-group">Объект</span>
-    <button class="bar-button" [attr.aria-pressed]="store.tool()==='link'" [disabled]="!store.canLink()"
-      title="Связать выбранный контур с базовой фигурой" (click)="store.beginLink()"><lc-icon name="link"/>Связать контур</button>
-    <button class="bar-button sheet-size" title="Изменить размер холста" (click)="showDialog('resize')"><lc-icon name="resize"/>Размер холста</button>
-    <button class="bar-button" title="Показать или скрыть сетку" [attr.aria-pressed]="store.gridVisible()"
-      (click)="store.gridVisible.set(!store.gridVisible())"><lc-icon name="grid"/>Сетка</button>
-  </div>
-
   <section class="parameter-bar" aria-label="Параметры">
+    <div class="parameter-fields">
       <span class="parameter-title">Параметры</span>
       @if (store.tool()==='cursor' && store.guideLayerSelected()) {
         <h2>Направляющие</h2>
@@ -149,6 +141,8 @@
       @if (store.tool()==='pan') {
         <h2>Панорама</h2>
         <p>Потяните холст для перемещения. Колесо меняет масштаб вокруг указателя.</p>
+       } @else if (store.tool()==='symmetry') {
+         <h2>Симметрия</h2><p>{{store.symmetrySource()?(store.guideLayer().hidden?'Покажите слой направляющих':'Выберите ось симметрии'):'Выберите фигуру'}}</p>
        } @else if (store.tool()==='dimension') {
          <h2>Размер</h2>
          <p>{{store.guideLayer().hidden?'Покажите слой направляющих':store.dimensionFirst()===null?'Выберите первую направляющую':'Выберите вторую параллельную направляющую'}}</p>
@@ -244,6 +238,12 @@
       @if (store.message()) { <p role="status">{{store.message()}}</p> }
       @if (store.invalid().size) { <p class="warning">Не помещается контуров: {{store.invalid().size}}</p> }
       }
+    </div>
+    <div class="canvas-controls" role="group" aria-label="Холст">
+    <button class="bar-button sheet-size" title="Изменить размер холста" aria-label="Размер холста" (click)="showDialog('resize')"><lc-icon name="resize"/>Размер холста</button>
+    <button class="bar-button" title="Показать или скрыть сетку" aria-label="Сетка" [attr.aria-pressed]="store.gridVisible()"
+      (click)="store.gridVisible.set(!store.gridVisible())"><lc-icon name="grid"/>Сетка</button>
+    </div>
   </section>
 
   <div class="workarea">
@@ -271,6 +271,8 @@
           (click)="store.chooseTool('holes')"><lc-icon name="holes"/></button>
         <button class="rail-button" title="Нож" aria-label="Нож" [attr.aria-pressed]="store.tool()==='knife'"
           (click)="store.chooseTool('knife')"><lc-icon name="knife"/></button>
+        <button class="rail-button" title="Симметрия" aria-label="Симметрия" [attr.aria-pressed]="store.tool()==='symmetry'"
+          (click)="store.chooseTool('symmetry')"><lc-icon name="symmetry"/></button>
         <button class="rail-button" title="Размер" aria-label="Размер" [attr.aria-pressed]="store.tool()==='dimension'"
           (click)="store.chooseTool('dimension')"><lc-icon name="dimension"/></button>
         <button class="rail-button" title="Шаблоны" aria-label="Шаблоны" [attr.aria-pressed]="store.tool()==='template'"
@@ -319,12 +321,32 @@
             </div>
           </fieldset>
           <label class="hole-number">Расстояние между центрами, мм
-            <input type="text" aria-label="Расстояние между центрами, мм" [value]="store.holeSpacing()" readonly aria-readonly="true">
+            <input type="number" aria-label="Расстояние между центрами, мм" min="0.001" max="100000" step="any"
+              [value]="store.holeSpacing()" (input)="store.setHoleSpacing($any($event.target).value)">
           </label>
-          <label class="hole-number">Количество
-            <input type="number" aria-label="Количество" min="1" [max]="maxHoleCount" step="1"
-              [value]="store.holeCount()" (input)="store.holeCount.set($any($event.target).value)">
+          <label class="hole-follow-guides">
+            <input type="checkbox" [checked]="store.holeFollowGuides()" (change)="store.holeFollowGuides.set($any($event.target).checked)">
+            <span>Перемещать привязанные направляющие</span>
           </label>
+          @if (store.holeFit(); as fit) {
+            <p class="hole-length">Длина контура: <strong>{{displayMillimetres(fit.length_mm/10)}} мм</strong></p>
+            @if (fit.count===null) {
+              <section class="hole-fit-panel" aria-label="Подгонка длины контура">
+                <h3>Подогнать длину контура</h3>
+                <p>Длина не кратна заданному шагу. Выберите способ коррекции.</p>
+                @if (fit.add || fit.remove) {
+                  <div class="hole-fit-grid">
+                    <button type="button" class="hole-fit-plus" [disabled]="!fit.add||!store.holeFitEditable()||(!store.holeFitHasEdges()&&store.holesContour()?.type!=='circle')" [attr.aria-pressed]="store.holeFitMode()==='add'" (click)="store.chooseHoleFit('add')">Добавить @if(fit.add){<strong>+{{displayMillimetres(fit.add.delta_mm/10)}} мм</strong>}</button>
+                    <button type="button" class="hole-fit-minus" [disabled]="!fit.remove||!store.holeFitEditable()||(!store.holeFitHasEdges()&&store.holesContour()?.type!=='circle')" [attr.aria-pressed]="store.holeFitMode()==='remove'" (click)="store.chooseHoleFit('remove')">Убавить @if(fit.remove){<strong>−{{displayMillimetres(-fit.remove.delta_mm/10)}} мм</strong>}</button>
+                    <button type="button" class="hole-fit-plus" [disabled]="!fit.add||!store.holeFitEditable()" (click)="store.chooseHoleFit('expand')">Расширить @if(fit.add){<strong>+{{displayMillimetres(fit.add.delta_mm/10)}} мм</strong>}</button>
+                    <button type="button" class="hole-fit-minus" [disabled]="!fit.remove||!store.holeFitEditable()" (click)="store.chooseHoleFit('compress')">Сжать @if(fit.remove){<strong>−{{displayMillimetres(-fit.remove.delta_mm/10)}} мм</strong>}</button>
+                  </div>
+                  @if (store.holeFitMode()) {<p>Наведите на прямой участок контура и нажмите ЛКМ. Изменяемые участки подсвечены.</p>}
+                  @if (!store.holeFitEditable()) {<p>Изменение геометрии недоступно: проверьте блокировки и исходную фигуру.</p>}
+                } @else {<p>Выберите шаг, дающий от 1 до {{maxHoleCount}} отверстий.</p>}
+              </section>
+            }
+          }
         </div>
         <footer class="holes-actions">
           <button type="button" class="primary" [disabled]="!store.holeParameters()" (click)="store.applyHoleRow()">Применить</button>
